@@ -1,13 +1,18 @@
 {
   "schemaVersion": 1,
-  "id": "bbsyx",
+  "id": "spryxo_studios",
   "version": "${version}",
-  "name": "BBS YX",
-  "description": "Scenes in de BBS film-editor. Addon voor BBS MS / BBS Reforge. Niet officieel.",
-  "authors": ["weqwe2-dev"],
+  "name": "Spryxo Studios",
+  "description": "A lightweight Minecraft filmmaking helper with POV toggle and reusable scene bookmarks.",
+  "authors": ["Spryxo"],
+  "contact": {},
   "license": "MIT",
-  "icon": "assets/bbsyx/icon.png",
   "environment": "client",
-  "mixins": ["bbsyx.mixins.json"],
-  "depends": { "fabricloader": ">=0.15.0", "minecraft": "~1.21.1", "bbs": "*" }
+  "entrypoints": { "client": ["com.spryxo.studios.SpryxoStudiosClient"] },
+  "depends": {
+    "fabricloader": ">=0.16.9",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
 }

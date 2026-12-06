@@ -1,8 +1,11 @@
 pluginManagement {
     repositories {
-        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
-        mavenCentral()
+        maven { url = 'https://maven.fabricmc.net/' }
         gradlePluginPortal()
     }
 }
-rootProject.name = 'bbs-yx'
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { mavenCentral(); maven { url = 'https://maven.fabricmc.net/' } }
+}
+rootProject.name = 'spryxo-studios'

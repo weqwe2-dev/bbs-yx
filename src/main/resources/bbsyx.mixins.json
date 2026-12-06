@@ -1,7 +1,0 @@
-{
-  "required": true,
-  "package": "com.bbsyx.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["UIFilmPanelMixin"],
-  "injectors": { "defaultRequire": 1 }
-}
