@@ -1,11 +1,13 @@
 name: Build BBS YX
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -14,3 +16,11 @@ jobs:
         with:
           name: bbs-yx-jar
           path: build/libs/*.jar
+      - name: Release met download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^mod_version=' gradle.properties | cut -d= -f2)
+          JAR=build/libs/bbs-yx-${VERSION}.jar
+          gh release delete "v${VERSION}" --yes --cleanup-tag || true
+          gh release create "v${VERSION}" "$JAR" --title "BBS YX ${VERSION}" --notes "Download bbs-yx-${VERSION}.jar en zet hem in je mods-map (Minecraft 1.21.1, Fabric, met BBS Reforge en Fabric API)."
