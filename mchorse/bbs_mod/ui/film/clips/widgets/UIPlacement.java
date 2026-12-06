@@ -1,0 +1,157 @@
+package mchorse.bbs_mod.ui.film.clips.widgets;
+
+import java.util.function.Consumer;
+import mchorse.bbs_mod.camera.data.Placement;
+import mchorse.bbs_mod.graphics.window.Window;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.input.UITrackpad;
+import mchorse.bbs_mod.ui.utils.UI;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.utils.Direction;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIPlacement {
+   public UIAnchorGrid grid;
+   public UITrackpad windowX;
+   public UITrackpad windowY;
+   public UITrackpad offsetX;
+   public UITrackpad offsetY;
+   public UITrackpad anchorX;
+   public UITrackpad anchorY;
+   public UITrackpad scaleX;
+   public UITrackpad scaleY;
+   private Placement placement = new Placement();
+   private Placement defaultPlacement;
+   private Consumer<Placement> callback;
+
+   public UIPlacement(Placement defaultPlacement, Consumer<Placement> callback) {
+      this.defaultPlacement = defaultPlacement;
+      this.callback = callback;
+      this.grid = new UIAnchorGrid((x, y) -> {
+         this.placement.windowX = x;
+         this.placement.windowY = y;
+         this.placement.anchorX = x;
+         this.placement.anchorY = y;
+         this.fillFields();
+         this.emit();
+      });
+      this.windowX = new UITrackpad(v -> {
+         this.placement.windowX = v.floatValue();
+         this.updateGrid();
+         this.emit();
+      });
+      this.windowY = new UITrackpad(v -> {
+         this.placement.windowY = v.floatValue();
+         this.updateGrid();
+         this.emit();
+      });
+      this.offsetX = new UITrackpad(v -> {
+         this.placement.offsetX = v.floatValue();
+         this.emit();
+      });
+      this.offsetY = new UITrackpad(v -> {
+         this.placement.offsetY = v.floatValue();
+         this.emit();
+      });
+      this.anchorX = new UITrackpad(v -> {
+         this.placement.anchorX = v.floatValue();
+         this.updateGrid();
+         this.emit();
+      });
+      this.anchorY = new UITrackpad(v -> {
+         this.placement.anchorY = v.floatValue();
+         this.updateGrid();
+         this.emit();
+      });
+      this.scaleX = new UITrackpad(v -> {
+         this.placement.scaleX = v.floatValue();
+         if (isChained()) {
+            this.placement.scaleY = this.placement.scaleX;
+            this.scaleY.setValue((double)this.placement.scaleY);
+         }
+
+         this.emit();
+      });
+      this.scaleX.limit(0.0);
+      this.scaleY = new UITrackpad(v -> {
+         this.placement.scaleY = v.floatValue();
+         if (isChained()) {
+            this.placement.scaleX = this.placement.scaleY;
+            this.scaleX.setValue((double)this.placement.scaleX);
+         }
+
+         this.emit();
+      });
+      this.scaleY.limit(0.0);
+      this.scaleX.tooltip(UIKeys.CAMERA_PANELS_PLACEMENT_SCALE_SHIFT, Direction.BOTTOM);
+      this.scaleY.tooltip(UIKeys.CAMERA_PANELS_PLACEMENT_SCALE_SHIFT, Direction.BOTTOM);
+      this.grid.context(menu -> menu.action(Icons.REFRESH, UIKeys.GENERAL_RESET, this::reset));
+   }
+
+   public static boolean isChained() {
+      return !Window.isShiftPressed();
+   }
+
+   private void reset() {
+      this.placement.set(this.defaultPlacement);
+      this.fillFields();
+      this.emit();
+   }
+
+   public UIElement[] fields() {
+      return new UIElement[]{
+         this.grid,
+         UI.label(UIKeys.CAMERA_PANELS_PLACEMENT_POSITION),
+         UI.row(this.windowX, this.windowY),
+         UI.label(UIKeys.CAMERA_PANELS_PLACEMENT_OFFSET),
+         UI.row(this.offsetX, this.offsetY),
+         UI.label(UIKeys.CAMERA_PANELS_PLACEMENT_ANCHOR),
+         UI.row(this.anchorX, this.anchorY),
+         UI.label(UIKeys.CAMERA_PANELS_PLACEMENT_SCALE),
+         UI.row(this.scaleX, this.scaleY)
+      };
+   }
+
+   public void setPlacement(Placement placement) {
+      this.placement.set(placement);
+      this.fillFields();
+   }
+
+   private void fillFields() {
+      this.windowX.setValue((double)this.placement.windowX);
+      this.windowY.setValue((double)this.placement.windowY);
+      this.offsetX.setValue((double)this.placement.offsetX);
+      this.offsetY.setValue((double)this.placement.offsetY);
+      this.anchorX.setValue((double)this.placement.anchorX);
+      this.anchorY.setValue((double)this.placement.anchorY);
+      this.scaleX.setValue((double)this.placement.scaleX);
+      this.scaleY.setValue((double)this.placement.scaleY);
+      this.updateGrid();
+   }
+
+   private void updateGrid() {
+      Placement p = this.placement;
+      boolean onGrid = p.windowX == p.anchorX
+         && p.windowY == p.anchorY
+         && p.windowX * 2.0F == (float)((int)(p.windowX * 2.0F))
+         && p.windowY * 2.0F == (float)((int)(p.windowY * 2.0F))
+         && p.windowX >= 0.0F
+         && p.windowX <= 1.0F
+         && p.windowY >= 0.0F
+         && p.windowY <= 1.0F;
+      if (onGrid) {
+         this.grid.setValue(p.windowX, p.windowY);
+      } else {
+         this.grid.setValue(-1.0F, -1.0F);
+      }
+   }
+
+   private void emit() {
+      if (this.callback != null) {
+         this.callback.accept(this.placement.copy());
+      }
+   }
+}

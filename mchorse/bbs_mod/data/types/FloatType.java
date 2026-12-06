@@ -1,0 +1,65 @@
+package mchorse.bbs_mod.data.types;
+
+import java.io.IOException;
+import mchorse.bbs_mod.data.DataStorageContext;
+
+public class FloatType extends NumericType {
+   public float value;
+
+   public FloatType() {
+   }
+
+   public FloatType(float value) {
+      this.value = value;
+   }
+
+   @Override
+   public int intValue() {
+      return (int)this.value;
+   }
+
+   @Override
+   public float floatValue() {
+      return this.value;
+   }
+
+   @Override
+   public long longValue() {
+      return (long)this.value;
+   }
+
+   @Override
+   public double doubleValue() {
+      return (double)this.value;
+   }
+
+   @Override
+   public byte getTypeId() {
+      return 6;
+   }
+
+   @Override
+   public BaseType copy() {
+      return new FloatType(this.value);
+   }
+
+   @Override
+   public void read(DataStorageContext context) throws IOException {
+      this.value = context.in.readFloat();
+   }
+
+   @Override
+   public void write(DataStorageContext context) throws IOException {
+      context.out.writeFloat(this.value);
+   }
+
+   @Override
+   public boolean equals(Object obj) {
+      return obj instanceof FloatType ? this.value == ((FloatType)obj).value : super.equals(obj);
+   }
+
+   @Override
+   public String toString() {
+      return this.value + "f";
+   }
+}

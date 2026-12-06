@@ -1,0 +1,40 @@
+package mchorse.bbs_mod.cubic.animation;
+
+import java.util.Map;
+import mchorse.bbs_mod.cubic.IModel;
+import mchorse.bbs_mod.cubic.data.model.Model;
+
+public enum ProceduralBone {
+   HEAD("head"),
+   TORSO("torso"),
+   RIGHT_ARM("right_arm"),
+   LEFT_ARM("left_arm"),
+   RIGHT_LEG("right_leg"),
+   LEFT_LEG("left_leg"),
+   ANCHOR("anchor");
+
+   public final String id;
+
+   private ProceduralBone(String id) {
+      this.id = id;
+   }
+
+   public String resolve(IModel model, Map<String, String> assignments) {
+      if (assignments.containsKey(this.id)) {
+         return assignments.get(this.id);
+      } else if (this == TORSO) {
+         if (!(model instanceof Model)) {
+            return "";
+         } else {
+            return model.getAllGroupKeys().contains("torso") ? "torso" : "body";
+         }
+      } else {
+         return this.id;
+      }
+   }
+
+   public String detect(IModel model) {
+      String name = this.resolve(model, Map.of());
+      return model.getAllGroupKeys().contains(name) ? name : "";
+   }
+}

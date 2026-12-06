@@ -1,0 +1,490 @@
+package mchorse.bbs_mod.ui.framework.elements.input;
+
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import mchorse.bbs_mod.BBSSettings;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.settings.values.IValueNotifier;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIChoiceButton;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIIcon;
+import mchorse.bbs_mod.ui.framework.elements.events.UITrackpadDragEndEvent;
+import mchorse.bbs_mod.ui.framework.elements.input.drag.TransformGesture;
+import mchorse.bbs_mod.ui.framework.elements.input.drag.TransformGestureHud;
+import mchorse.bbs_mod.ui.framework.elements.input.drag.TransformOp;
+import mchorse.bbs_mod.ui.framework.elements.input.drag.TransformSpace;
+import mchorse.bbs_mod.ui.utils.GizmoDrag;
+import mchorse.bbs_mod.ui.utils.UI;
+import mchorse.bbs_mod.ui.utils.UIUtils;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.utils.Axis;
+import mchorse.bbs_mod.utils.Direction;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.joml.Matrices;
+import mchorse.bbs_mod.utils.pose.Transform;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import org.joml.Matrix3f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+@Environment(EnvType.CLIENT)
+public class UIPropTransform extends UITransform implements TransformGesture.Host {
+   private Transform transform;
+   private Runnable preCallback;
+   private Runnable postCallback;
+   private Runnable endCallback;
+   private final Transform filled = new Transform();
+   private boolean hasFilled;
+   private boolean model;
+   private UIChoiceButton<TransformSpace> spacePicker;
+   private UIElement spaceRow;
+   private UIPropTransform spaceSource;
+   private UITrackpad qw;
+   private UITrackpad qx;
+   private UITrackpad qy;
+   private UITrackpad qz;
+   private boolean quatFields;
+   private Supplier<GizmoDrag> hotkeyDragSupplier;
+   private Supplier<Boolean> rotationConstrainedSupplier;
+   private final TransformGesture gesture = new TransformGesture(this);
+   private int rows = 4;
+   private boolean uniformScaleSync = true;
+
+   public UIPropTransform() {
+      this.buildQuaternionFields();
+      this.context(menu -> {
+         if (this.transform != null) {
+            boolean quat = this.transform.rotationMode == Transform.RotationMode.QUATERNION;
+            menu.action(Icons.CONVERT, quat ? UIKeys.TRANSFORMS_CONTEXT_MODE_EULER : UIKeys.TRANSFORMS_CONTEXT_MODE_QUATERNION, this::toggleRotationMode);
+         }
+      });
+      this.iconR.callback = b -> this.toggleRotationMode();
+      this.iconR.highlight(() -> this.transform != null && this.transform.rotationMode == Transform.RotationMode.QUATERNION, Direction.LEFT);
+      this.iconR.tooltip(UIKeys.TRANSFORMS_ROTATION_MODE_TOOLTIP);
+      this.iconR.setEnabled(true);
+      this.spacePicker = new UIChoiceButton<>(TransformSpace.DISPLAY_ORDER, space -> space.icon, space -> space.label)
+         .unavailable(space -> space.implemented, space -> UIKeys.TRANSFORMS_SPACE_WIP.format(space.label))
+         .callback(this::pickSpace)
+         .setValue(TransformSpace.load());
+      this.spacePicker.tooltip(UIKeys.TRANSFORMS_SPACE_TOOLTIP);
+      this.spaceRow = UI.labelRow(UIKeys.TRANSFORMS_SPACE_TITLE, this.spacePicker);
+      this.prepend(this.spaceRow);
+      this.applyRows();
+
+      for (UITrackpad field : new UITrackpad[]{
+         this.tx, this.ty, this.tz, this.sx, this.sy, this.sz, this.rx, this.ry, this.rz, this.qw, this.qx, this.qy, this.qz
+      }) {
+         field.getEvents().register(UITrackpadDragEndEvent.class, e -> this.endGesture());
+      }
+
+      for (UITrackpad field : new UITrackpad[]{this.sx, this.sy, this.sz}) {
+         field.getEvents().register(UITrackpadDragEndEvent.class, e -> this.syncUniformScaleRow());
+      }
+
+      this.noCulling();
+   }
+
+   private void buildQuaternionFields() {
+      IKey raw = IKey.constant("%s (%s)");
+      this.qw = new UITrackpad(v -> this.setQuatFromFields()).onlyNumbers().values(0.01);
+      this.qw.tooltip(raw.format(UIKeys.TRANSFORMS_ROTATION_QUATERNION, IKey.constant("W")));
+      this.qw.textbox.setColor(-3355444);
+      this.qx = new UITrackpad(v -> this.setQuatFromFields()).onlyNumbers().values(0.01);
+      this.qx.tooltip(raw.format(UIKeys.TRANSFORMS_ROTATION_QUATERNION, UIKeys.GENERAL_X));
+      this.qx.textbox.setColor(16728153);
+      this.qy = new UITrackpad(v -> this.setQuatFromFields()).onlyNumbers().values(0.01);
+      this.qy.tooltip(raw.format(UIKeys.TRANSFORMS_ROTATION_QUATERNION, UIKeys.GENERAL_Y));
+      this.qy.textbox.setColor(5888320);
+      this.qz = new UITrackpad(v -> this.setQuatFromFields()).onlyNumbers().values(0.01);
+      this.qz.tooltip(raw.format(UIKeys.TRANSFORMS_ROTATION_QUATERNION, UIKeys.GENERAL_Z));
+      this.qz.textbox.setColor(4223999);
+   }
+
+   public UIPropTransform callbacks(Supplier<IValueNotifier> notifier) {
+      return this.callbacks(() -> notifier.get().preNotify(), () -> notifier.get().postNotify(), () -> notifier.get().preNotify(1));
+   }
+
+   public UIPropTransform callbacks(Runnable pre, Runnable post) {
+      return this.callbacks(pre, post, null);
+   }
+
+   public UIPropTransform callbacks(Runnable pre, Runnable post, Runnable end) {
+      this.preCallback = pre;
+      this.postCallback = post;
+      this.endCallback = end;
+      return this;
+   }
+
+   public void preCallback() {
+      if (this.preCallback != null) {
+         this.preCallback.run();
+      }
+   }
+
+   public void postCallback() {
+      if (this.postCallback != null) {
+         this.postCallback.run();
+      }
+   }
+
+   @Override
+   public void endGesture() {
+      if (this.endCallback != null) {
+         this.endCallback.run();
+      }
+   }
+
+   public void setModel() {
+      this.model = true;
+   }
+
+   private void applyRows() {
+      this.h(this.rows * 16);
+   }
+
+   public UIPropTransform noScale() {
+      this.scaleRow.setVisible(false);
+      this.rows--;
+      this.applyRows();
+      return this;
+   }
+
+   public UIPropTransform noUniformScale() {
+      this.uniformScaleSync = false;
+      return this;
+   }
+
+   public UIElement addRow(UIIcon icon, UITrackpad x, UITrackpad y, UITrackpad z) {
+      icon.wh(16, 16);
+      UIElement row = UI.row(2, 0, 16, icon, x, y, z);
+      this.add(row);
+      this.rows++;
+      this.applyRows();
+      return row;
+   }
+
+   @Override
+   public boolean isModel() {
+      return this.model;
+   }
+
+   public UIPropTransform hotkeyDrag(Supplier<GizmoDrag> supplier) {
+      this.hotkeyDragSupplier = supplier;
+      return this;
+   }
+
+   @Override
+   public GizmoDrag freshHotkeyDrag() {
+      return this.hotkeyDragSupplier == null ? null : this.hotkeyDragSupplier.get();
+   }
+
+   public UIPropTransform rotationConstrained(Supplier<Boolean> supplier) {
+      this.rotationConstrainedSupplier = supplier;
+      return this;
+   }
+
+   @Override
+   public boolean isRotationConstrained() {
+      return this.rotationConstrainedSupplier != null && Boolean.TRUE.equals(this.rotationConstrainedSupplier.get());
+   }
+
+   @Override
+   public boolean isRotationChannelOnly() {
+      return false;
+   }
+
+   private void pickSpace(TransformSpace space) {
+      this.gesture.clearWalk();
+      space.remember();
+   }
+
+   @Override
+   public TransformSpace pickedSpace() {
+      return this.spaceSource != null ? this.spaceSource.pickedSpace() : this.spacePicker.getValue();
+   }
+
+   public void shareSpace(UIPropTransform source) {
+      this.spaceSource = source == this ? null : source;
+      this.setRowVisible(this.spaceRow, this.spaceSource == null);
+   }
+
+   public void setRowVisible(UIElement row, boolean visible) {
+      if (row.isVisible() != visible) {
+         row.setVisible(visible);
+         this.rows += visible ? 1 : -1;
+         this.applyRows();
+      }
+   }
+
+   public void setRotationVisible(boolean visible) {
+      this.setRowVisible(this.rotateRow, visible);
+   }
+
+   public TransformSpace getSpace() {
+      return this.gesture.space();
+   }
+
+   public TransformGesture getGesture() {
+      return this.gesture;
+   }
+
+   @Override
+   protected Transform getEditedTransform() {
+      return this.transform;
+   }
+
+   public UIPropTransform barBackground() {
+      return this;
+   }
+
+   protected boolean supportsMirror() {
+      return false;
+   }
+
+   public boolean isMirrorEdit() {
+      return BBSSettings.poseMirrorEdit.get();
+   }
+
+   public boolean isAlternateInvert() {
+      return BBSSettings.poseAlternateInvert.get();
+   }
+
+   @Override
+   public Vector3f localTranslateVector(double factor, Axis axis) {
+      if (this.transform == null) {
+         return new Vector3f();
+      } else {
+         Vector3f vector3f = new Vector3f(
+            (float)(axis == Axis.X ? factor : 0.0), (float)(axis == Axis.Y ? factor : 0.0), (float)(axis == Axis.Z ? factor : 0.0)
+         );
+         Matrix3f matrix = new Matrix3f().rotateX(this.model ? (float) Math.PI : 0.0F).mul(this.transform.createRotationMatrix());
+         matrix.transform(vector3f);
+         return vector3f;
+      }
+   }
+
+   @Override
+   public float additiveFactor(TransformOp op) {
+      UITrackpad reference = op == TransformOp.TRANSLATE ? this.tx : (op == TransformOp.SCALE ? this.sx : this.rx);
+      return (float)reference.getValueModifier();
+   }
+
+   public UIPropTransform enableHotkeys() {
+      return this.enableHotkeys(() -> true);
+   }
+
+   public UIPropTransform enableHotkeys(Supplier<Boolean> enabled) {
+      return this.enableHotkeys(enabled, op -> true);
+   }
+
+   public UIPropTransform enableHotkeys(Supplier<Boolean> enabled, Predicate<TransformOp> ops) {
+      IKey category = UIKeys.TRANSFORMS_KEYS_CATEGORY;
+      Supplier<Boolean> active = () -> enabled.get() && this.gesture.isEditing();
+      Supplier<Boolean> translate = () -> enabled.get() && ops.test(TransformOp.TRANSLATE);
+      Supplier<Boolean> scale = () -> enabled.get() && ops.test(TransformOp.SCALE);
+      Supplier<Boolean> rotate = () -> enabled.get() && ops.test(TransformOp.ROTATE);
+      this.keys().register(Keys.TRANSFORMATIONS_TRANSLATE, () -> this.gesture.enableMode(TransformOp.TRANSLATE)).active(translate).category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_SCALE, () -> this.gesture.enableMode(TransformOp.SCALE)).active(scale).category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_ROTATE, () -> this.gesture.enableMode(TransformOp.ROTATE)).active(rotate).category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_RESET, () -> {
+         if (this.gesture.isEditing()) {
+            this.gesture.accept();
+         }
+
+         this.endGesture();
+         this.reset();
+         this.refillTransform();
+         this.endGesture();
+      }).active(() -> enabled.get() && this.transform != null).strict().category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_X, () -> this.gesture.setAxis(Axis.X)).active(active).category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_Y, () -> this.gesture.setAxis(Axis.Y)).active(active).category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_Z, () -> this.gesture.setAxis(Axis.Z)).active(active).category(category);
+      this.keys()
+         .register(Keys.TRANSFORMATIONS_SPACE_MENU, () -> (this.spaceSource != null ? this.spaceSource.spacePicker : this.spacePicker).open())
+         .active(enabled)
+         .category(category);
+      this.keys().register(Keys.TRANSFORMATIONS_ROTATION_MODE, this::toggleRotationMode).active(enabled).category(category);
+      return this;
+   }
+
+   @Override
+   public Transform getTransform() {
+      return this.transform;
+   }
+
+   public boolean isEditing() {
+      return this.gesture.isEditing();
+   }
+
+   @Override
+   public boolean isUserEditing() {
+      return this.gesture.isEditing() || super.isUserEditing();
+   }
+
+   public void refillTransform() {
+      this.setTransform(this.getTransform());
+   }
+
+   @Override
+   public void refreshFields() {
+      this.setTransform(this.transform);
+   }
+
+   @Override
+   public void gestureStopped() {
+      this.hasFilled = false;
+   }
+
+   private boolean isScaleFieldDragging() {
+      return this.sx.isDragging() || this.sy.isDragging() || this.sz.isDragging();
+   }
+
+   private void syncUniformScaleRow() {
+      if (this.transform != null && this.uniformScaleSync && BBSSettings.uniformScale.get()) {
+         Vector3f scale = this.transform.scale;
+         if ((scale.x == scale.y && scale.y == scale.z) != this.isScaleRowCollapsed()) {
+            this.toggleUniformScale();
+         }
+      }
+   }
+
+   public void setTransform(Transform transform) {
+      this.transform = transform;
+      this.syncRotationMode();
+      if (transform == null) {
+         this.hasFilled = false;
+         this.gesture.stopEditing();
+         this.fillT(0.0, 0.0, 0.0);
+         this.fillS(1.0, 1.0, 1.0);
+         this.fillR(0.0, 0.0, 0.0);
+      } else if (!this.hasFilled || !this.filled.equals(transform)) {
+         this.hasFilled = true;
+         this.filled.copy(transform);
+         if (!this.gesture.isEditing() && !this.isScaleFieldDragging()) {
+            this.syncUniformScaleRow();
+         }
+
+         this.fillT((double)transform.translate.x, (double)transform.translate.y, (double)transform.translate.z);
+         this.fillS((double)transform.scale.x, (double)transform.scale.y, (double)transform.scale.z);
+         if (transform.rotationMode == Transform.RotationMode.QUATERNION) {
+            this.fillQ(transform.quat.x, transform.quat.y, transform.quat.z, transform.quat.w);
+            Vector3f euler = Matrices.toEulerZYXRadians(transform.quat, new Vector3f());
+            this.fillR((double)MathUtils.toDeg(euler.x), (double)MathUtils.toDeg(euler.y), (double)MathUtils.toDeg(euler.z));
+         } else {
+            this.fillR((double)MathUtils.toDeg(transform.rotate.x), (double)MathUtils.toDeg(transform.rotate.y), (double)MathUtils.toDeg(transform.rotate.z));
+         }
+      }
+   }
+
+   private void syncRotationMode() {
+      boolean quat = this.transform != null && this.transform.rotationMode == Transform.RotationMode.QUATERNION;
+      if (quat != this.quatFields) {
+         this.quatFields = quat;
+         this.rotateRow.removeAll();
+         if (quat) {
+            this.rotateRow.add(this.iconR, this.qw, this.qx, this.qy, this.qz);
+         } else {
+            this.rotateRow.add(this.iconR, this.rx, this.ry, this.rz);
+         }
+
+         UIElement parentContainer = this.getParentContainer();
+         if (parentContainer != null) {
+            parentContainer.resize();
+         }
+      }
+   }
+
+   private void fillQ(float x, float y, float z, float w) {
+      this.qx.setValue((double)x);
+      this.qy.setValue((double)y);
+      this.qz.setValue((double)z);
+      this.qw.setValue((double)w);
+   }
+
+   private void setQuatFromFields() {
+      if (this.transform != null) {
+         Quaternionf quat = new Quaternionf((float)this.qx.value, (float)this.qy.value, (float)this.qz.value, (float)this.qw.value);
+         if (!(quat.lengthSquared() < 1.0E-8F)) {
+            this.setRQuat(quat.normalize());
+         }
+      }
+   }
+
+   public void toggleRotationMode() {
+      if (this.transform != null) {
+         boolean quaternion = this.transform.rotationMode != Transform.RotationMode.QUATERNION;
+         this.preCallback();
+         this.applyRotationMode(quaternion);
+         this.postCallback();
+         this.setTransform(this.transform);
+         this.endGesture();
+         UIUtils.playClick();
+      }
+   }
+
+   protected void applyRotationMode(boolean quaternion) {
+      if (quaternion) {
+         this.transform.setModeQuaternion();
+      } else {
+         this.transform.setModeEuler();
+      }
+   }
+
+   @Override
+   public void setT(Axis axis, double x, double y, double z) {
+      if (this.transform != null) {
+         this.preCallback();
+         this.transform.translate.set((float)x, (float)y, (float)z);
+         this.postCallback();
+      }
+   }
+
+   @Override
+   public void setS(Axis axis, double x, double y, double z) {
+      if (this.transform != null) {
+         this.preCallback();
+         this.transform.scale.set((float)x, (float)y, (float)z);
+         this.postCallback();
+      }
+   }
+
+   @Override
+   public void setR(Axis axis, double x, double y, double z) {
+      if (this.transform != null) {
+         this.preCallback();
+         if (this.transform.rotationMode == Transform.RotationMode.QUATERNION) {
+            this.transform.quat.set(Matrices.toQuaternionZYXDegrees((float)x, (float)y, (float)z));
+         } else {
+            this.transform.rotate.set(MathUtils.toRad((float)x), MathUtils.toRad((float)y), MathUtils.toRad((float)z));
+         }
+
+         this.postCallback();
+      }
+   }
+
+   @Override
+   public void setRQuat(Quaternionf quat) {
+      if (this.transform != null) {
+         this.preCallback();
+         this.transform.quat.set(quat);
+         this.transform.rotationMode = Transform.RotationMode.QUATERNION;
+         this.postCallback();
+      }
+   }
+
+   @Override
+   protected boolean subKeyPressed(UIContext context) {
+      return this.gesture.keyPressed(context) ? true : super.subKeyPressed(context);
+   }
+
+   @Override
+   public void render(UIContext context) {
+      this.gesture.pump(context);
+      super.render(context);
+      TransformGestureHud.render(context, this.gesture, this.area);
+   }
+}

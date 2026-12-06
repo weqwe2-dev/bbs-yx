@@ -1,0 +1,60 @@
+package mchorse.bbs_mod.film.replays.tracks;
+
+import java.util.EnumMap;
+import java.util.Map;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.BoneConstraintTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.BoneTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.ControlsTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.MaterialPropTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.MaterialTextureTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.PropertyTrack;
+import mchorse.bbs_mod.film.replays.tracks.behaviours.TargetTrack;
+import mchorse.bbs_mod.forms.forms.BodyPart;
+import mchorse.bbs_mod.forms.forms.Form;
+import mchorse.bbs_mod.forms.forms.ModelForm;
+import mchorse.bbs_mod.utils.keyframes.factories.IKeyframeFactory;
+
+public class TrackBehaviours {
+   private static final Map<TrackKind, TrackBehaviour> REGISTRY = new EnumMap<>(TrackKind.class);
+
+   public static TrackBehaviour of(TrackKind kind) {
+      return REGISTRY.get(kind);
+   }
+
+   public static TrackBehaviour of(TrackId track) {
+      return track == null ? null : REGISTRY.get(track.kind());
+   }
+
+   public static IKeyframeFactory factory(TrackId track) {
+      TrackBehaviour behaviour = of(track);
+      return behaviour == null ? null : behaviour.factory(track);
+   }
+
+   public static void clearOverrides(Form form) {
+      if (form != null) {
+         if (form instanceof ModelForm modelForm) {
+            for (TrackBehaviour behaviour : REGISTRY.values()) {
+               behaviour.clear(modelForm);
+            }
+         }
+
+         for (BodyPart part : form.parts.getAllTyped()) {
+            clearOverrides(part.getForm());
+         }
+      }
+   }
+
+   static {
+      REGISTRY.put(TrackKind.PROPERTY, new PropertyTrack());
+      REGISTRY.put(TrackKind.BONE, new BoneTrack());
+      REGISTRY.put(TrackKind.BONE_CONSTRAINT, new BoneConstraintTrack());
+      REGISTRY.put(TrackKind.MATERIAL_TEXTURE, new MaterialTextureTrack());
+      REGISTRY.put(TrackKind.MATERIAL_PROP, new MaterialPropTrack());
+      REGISTRY.put(TrackKind.IK_TARGET, new TargetTrack(TrackKind.IK_TARGET));
+      REGISTRY.put(TrackKind.IK_CONTROLS, new ControlsTrack(TrackKind.IK_CONTROLS));
+      REGISTRY.put(TrackKind.PHYSICS_CONTROLS, new ControlsTrack(TrackKind.PHYSICS_CONTROLS));
+      REGISTRY.put(TrackKind.WIND_CONTROLS, new ControlsTrack(TrackKind.WIND_CONTROLS));
+      REGISTRY.put(TrackKind.POLE_TARGET, new TargetTrack(TrackKind.POLE_TARGET));
+      REGISTRY.put(TrackKind.PHYSICS_TARGET, new TargetTrack(TrackKind.PHYSICS_TARGET));
+   }
+}

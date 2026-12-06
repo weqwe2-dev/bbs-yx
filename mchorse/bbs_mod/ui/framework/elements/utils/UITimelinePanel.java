@@ -1,0 +1,95 @@
+package mchorse.bbs_mod.ui.framework.elements.utils;
+
+import java.util.function.Supplier;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.utils.renderers.EmptyStateRenderer;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public abstract class UITimelinePanel extends UIElement {
+   protected UIElement target;
+   protected boolean timelineVisible = true;
+   protected boolean propertiesVisible = true;
+   private Supplier<IKey> emptyLabel;
+   private UIRenderable emptyState;
+   private UIElement emptyStateHost;
+
+   protected abstract UIElement getPropertiesPanel();
+
+   public void setTarget(UIElement target) {
+      this.target = target;
+      this.updateEmptyState();
+   }
+
+   public void setEmptyState(Supplier<IKey> label) {
+      this.emptyLabel = label;
+      this.updateEmptyState();
+   }
+
+   private void updateEmptyState() {
+      if (this.emptyStateHost != null && this.emptyStateHost != this.target) {
+         this.emptyStateHost.remove(this.emptyState);
+         this.emptyStateHost = null;
+      }
+
+      if (this.emptyLabel != null && this.target != null && this.emptyStateHost != this.target) {
+         if (this.emptyState == null) {
+            this.emptyState = new UIRenderable(this::renderEmptyState);
+         }
+
+         this.target.add(this.emptyState);
+         this.emptyStateHost = this.target;
+      }
+   }
+
+   private void renderEmptyState(UIContext context) {
+      if (this.propertiesVisible && this.getPropertiesPanel() == null && this.emptyStateHost != null) {
+         IKey label = this.emptyLabel.get();
+         if (label != null) {
+            EmptyStateRenderer.renderHint(context, this.emptyStateHost.area, label);
+         }
+      }
+   }
+
+   protected abstract UIElement getTimeline();
+
+   @Override
+   public void removeFromParent() {
+      super.removeFromParent();
+      UIElement panel = this.getPropertiesPanel();
+      if (panel != null) {
+         panel.removeFromParent();
+      }
+
+      if (this.emptyStateHost != null) {
+         this.emptyStateHost.remove(this.emptyState);
+         this.emptyStateHost = null;
+      }
+   }
+
+   public void setTimelineVisible(boolean visible) {
+      this.timelineVisible = visible;
+      this.getTimeline().setVisible(visible);
+   }
+
+   public void setPropertiesVisible(boolean visible) {
+      this.propertiesVisible = visible;
+      UIElement panel = this.getPropertiesPanel();
+      if (panel != null) {
+         panel.setVisible(visible);
+      }
+   }
+
+   protected void attachPropertiesPanel(UIElement panel, int width) {
+      if (this.target == null) {
+         panel.relative(this).x(1.0F, -width).w(width).h(1.0F);
+      } else {
+         panel.relative(this.target).x(0).y(0).w(1.0F).h(1.0F);
+      }
+
+      ((UIElement)(this.target == null ? this : this.target)).add(panel);
+   }
+}

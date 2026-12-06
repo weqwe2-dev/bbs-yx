@@ -1,0 +1,177 @@
+package mchorse.bbs_mod.ui.film.utils.shader;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.elements.UIScrollView;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIIcon;
+import mchorse.bbs_mod.ui.framework.elements.overlay.UIOverlayPanel;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.ui.utils.resizers.layout.GridResizer;
+import mchorse.bbs_mod.utils.iris.ShaderMenu;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIShaderOptionPicker extends UIOverlayPanel {
+   private static final int GRID_MARGIN = 4;
+   private static final int GRID_PADDING = 6;
+   private static final int COLUMN_WIDTH = 210;
+   private static final int ICONS_WIDTH = 20;
+   private static final int TITLE_HEIGHT = 20;
+   private static final int MAX_WIDTH = 680;
+   private static final int MAX_CONTENT_HEIGHT = 300;
+   private final ShaderMenu menu;
+   private final Map<String, String> lang;
+   private final Set<String> addedOptionIds;
+   private final Consumer<String> onAddOptionId;
+   private final Runnable openLegacy;
+   private final UIScrollView gridView;
+   private final GridResizer gridResizer;
+   private final UIIcon back;
+   private final UIIcon legacy;
+   private final Deque<String> stack = new ArrayDeque<>();
+
+   public UIShaderOptionPicker(ShaderMenu menu, Map<String, String> lang, Set<String> addedOptionIds, Consumer<String> onAddOptionId, Runnable openLegacy) {
+      super(UIKeys.CAMERA_PANELS_PICK_KEY);
+      this.menu = menu;
+      this.lang = lang;
+      this.addedOptionIds = new HashSet<>(addedOptionIds);
+      this.onAddOptionId = onAddOptionId;
+      this.openLegacy = openLegacy;
+      this.gridView = new UIScrollView();
+      this.gridResizer = this.gridView.grid(4);
+      this.gridResizer.padding(6).height(20);
+      this.gridView.scroll.scrollSpeed = 20;
+      this.gridView.full(this.content);
+      this.back = new UIIcon(Icons.MOVE_LEFT, b -> this.pop());
+      this.back.tooltip(UIKeys.GENERAL_BACK);
+      this.legacy = new UIIcon(Icons.LIST, b -> {
+         if (this.openLegacy != null) {
+            this.close();
+            this.openLegacy.run();
+         }
+      });
+      this.legacy.tooltip(UIKeys.CAMERA_PANELS_SHADER_LIST);
+      this.content.add(this.gridView);
+      this.icons.add(this.back, this.legacy);
+      this.stack.push("");
+      this.rebuild();
+   }
+
+   private void pushScreen(String screenId) {
+      this.stack.push(screenId);
+      this.rebuild();
+   }
+
+   private void pop() {
+      if (this.stack.size() > 1) {
+         this.stack.pop();
+         this.rebuild();
+      }
+   }
+
+   private void rebuild() {
+      String screenId = this.stack.peek();
+      ShaderMenu.Screen screen = this.menu.getScreen(screenId);
+      this.gridView.removeAll();
+      if (screen != null) {
+         this.gridResizer.items(Math.max(1, screen.columnCount));
+
+         for (ShaderMenu.Cell cell : screen.cells) {
+            this.gridView.add(this.createCell(cell));
+         }
+      }
+
+      this.title.label = this.screenTitle(screenId);
+      this.back.setVisible(this.stack.size() > 1);
+      this.gridView.scroll.scrollTo(0.0);
+      if (this.hasParent()) {
+         this.h(this.preferredHeight(screen));
+         this.getParent().resize();
+      }
+   }
+
+   public int preferredWidth() {
+      int columns = Math.max(1, this.menu.mainScreen.columnCount);
+      int content = columns * 210 + (columns - 1) * 4 + 12;
+      return Math.min(680, content + 20);
+   }
+
+   public int preferredHeight() {
+      return this.preferredHeight(this.menu.mainScreen);
+   }
+
+   private int preferredHeight(ShaderMenu.Screen screen) {
+      int columns = screen == null ? 1 : Math.max(1, screen.columnCount);
+      int count = screen == null ? 0 : screen.cells.size();
+      int rows = Math.max(1, (count + columns - 1) / columns);
+      int content = rows * 20 + (rows - 1) * 4 + 12;
+      return 20 + Math.min(300, content);
+   }
+
+   private UIShaderOptionCell createCell(ShaderMenu.Cell cell) {
+      UIShaderOptionCell element = new UIShaderOptionCell(cell, this::onCellActivate);
+      element.label(this.cellLabel(cell));
+      element.value(this.cellValue(cell));
+      if (cell.type == ShaderMenu.CellType.OPTION && cell.optionId != null) {
+         element.added(this.addedOptionIds.contains(cell.optionId));
+         element.tooltip(IKey.constant(this.cellLabel(cell) + " (" + cell.optionId + ")"));
+      }
+
+      return element;
+   }
+
+   private void onCellActivate(UIShaderOptionCell element) {
+      ShaderMenu.Cell cell = element.cell;
+      if (cell.type == ShaderMenu.CellType.LINK) {
+         if (cell.targetScreenId != null && this.menu.getScreen(cell.targetScreenId) != null) {
+            this.pushScreen(cell.targetScreenId);
+         }
+      } else if (cell.type == ShaderMenu.CellType.OPTION && cell.curvable && cell.optionId != null && this.addedOptionIds.add(cell.optionId)) {
+         if (this.onAddOptionId != null) {
+            this.onAddOptionId.accept(cell.optionId);
+         }
+
+         element.added(true);
+      }
+   }
+
+   private IKey screenTitle(String screenId) {
+      return screenId != null && !screenId.isEmpty() ? IKey.constant(this.lang.getOrDefault("screen." + screenId, screenId)) : UIKeys.CAMERA_PANELS_PICK_KEY;
+   }
+
+   private String cellLabel(ShaderMenu.Cell cell) {
+      switch (cell.type) {
+         case OPTION:
+            return this.lang.getOrDefault("option." + cell.optionId, cell.optionId);
+         case LINK:
+            return this.lang.getOrDefault("screen." + cell.targetScreenId, cell.targetScreenId);
+         case PROFILE:
+            return UIKeys.CAMERA_PANELS_SHADER_PROFILE.get();
+         default:
+            return "";
+      }
+   }
+
+   private String cellValue(ShaderMenu.Cell cell) {
+      if (cell.type == ShaderMenu.CellType.PROFILE) {
+         return cell.profileName == null ? UIKeys.CAMERA_PANELS_SHADER_CUSTOM.get() : this.lang.getOrDefault("profile." + cell.profileName, cell.profileName);
+      } else if (cell.type != ShaderMenu.CellType.OPTION) {
+         return "";
+      } else if (cell.booleanOption) {
+         return "true".equals(cell.currentValue) ? UIKeys.CAMERA_PANELS_SHADER_ON.get() : UIKeys.CAMERA_PANELS_SHADER_OFF.get();
+      } else {
+         String value = cell.currentValue == null ? "" : cell.currentValue;
+         String prefix = this.lang.getOrDefault("prefix." + cell.optionId, "");
+         String suffix = this.lang.getOrDefault("suffix." + cell.optionId, "");
+         String localized = this.lang.getOrDefault("value." + cell.optionId + "." + value, value);
+         return prefix + localized + suffix;
+      }
+   }
+}

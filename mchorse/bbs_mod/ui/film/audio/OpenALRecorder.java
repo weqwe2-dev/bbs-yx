@@ -1,0 +1,160 @@
+package mchorse.bbs_mod.ui.film.audio;
+
+import java.nio.ByteBuffer;
+import java.util.function.Consumer;
+import mchorse.bbs_mod.audio.Wave;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.openal.ALC10;
+import org.lwjgl.openal.ALC11;
+import org.lwjgl.system.MemoryUtil;
+
+@Environment(EnvType.CLIENT)
+public class OpenALRecorder implements Runnable {
+   private static final int SAMPLE_RATE = 44100;
+   private static final int FORMAT = 4353;
+   private static final int BUFFER_SAMPLES = 44100;
+   private static final int WAVEFORM_RESOLUTION = 256;
+   private static final int WAVEFORM_POINTS_PER_POLL = 8;
+   private long captureDevice;
+   private ByteBuffer buffer;
+   private boolean running = true;
+   private boolean cancelled;
+   private Consumer<Wave> consumer;
+   private long startTime;
+   private float volume;
+   private final float[] waveformPeak = new float[256];
+   private final float[] waveformAverage = new float[256];
+   private int waveformHead;
+
+   public OpenALRecorder(Consumer<Wave> consumer) {
+      this.consumer = consumer;
+   }
+
+   public void stop() {
+      this.running = false;
+   }
+
+   public void cancel() {
+      this.cancelled = true;
+      this.running = false;
+   }
+
+   public long getTime() {
+      return System.currentTimeMillis() - this.startTime;
+   }
+
+   public float getVolume() {
+      return this.volume;
+   }
+
+   public synchronized float[][] getWaveform(float[][] out) {
+      int n = this.waveformPeak.length;
+      if (out == null || out.length != 2 || out[0].length != n) {
+         out = new float[][]{new float[n], new float[n]};
+      }
+
+      for (int i = 0; i < n; i++) {
+         int idx = (this.waveformHead + i) % n;
+         out[0][i] = this.waveformPeak[idx];
+         out[1][i] = this.waveformAverage[idx];
+      }
+
+      return out;
+   }
+
+   private synchronized void captureWaveform(ByteBuffer chunk, int available) {
+      int per = Math.max(1, available / 8);
+
+      for (int p = 0; p < 8; p++) {
+         int start = p * per;
+         int end = p == 7 ? available : Math.min(available, start + per);
+         float peak = 0.0F;
+         float sum = 0.0F;
+         int count = 0;
+
+         for (int i = start; i < end; i++) {
+            float sample = Math.abs((float)chunk.getShort(i * 2) / 32768.0F);
+            peak = Math.max(peak, sample);
+            sum += sample;
+            count++;
+         }
+
+         this.waveformPeak[this.waveformHead] = peak;
+         this.waveformAverage[this.waveformHead] = count > 0 ? sum / (float)count : 0.0F;
+         this.waveformHead = (this.waveformHead + 1) % this.waveformPeak.length;
+      }
+   }
+
+   public void init() {
+      String defaultDeviceName = ALC11.alcGetString(0L, 785);
+      if (defaultDeviceName == null) {
+         throw new IllegalStateException("No capture devices available.");
+      } else {
+         this.captureDevice = ALC11.alcCaptureOpenDevice(defaultDeviceName, 44100, 4353, 44100);
+         if (this.captureDevice == 0L) {
+            throw new RuntimeException("Failed to open capture device.");
+         } else {
+            ALC11.alcCaptureStart(this.captureDevice);
+            this.buffer = MemoryUtil.memAlloc(88200);
+            this.startTime = System.currentTimeMillis();
+         }
+      }
+   }
+
+   public void pollAndProcess() {
+      int available = ALC10.alcGetInteger(this.captureDevice, 786);
+      if (available > 0) {
+         if (this.buffer.position() + available * 2 > this.buffer.capacity()) {
+            ByteBuffer newBuffer = MemoryUtil.memAlloc(this.buffer.capacity() * 2);
+            this.buffer.flip();
+            newBuffer.put(this.buffer);
+            MemoryUtil.memFree(this.buffer);
+            this.buffer = newBuffer;
+         }
+
+         ByteBuffer buffer = BufferUtils.createByteBuffer(available * 2);
+         ALC11.alcCaptureSamples(this.captureDevice, buffer, available);
+         this.buffer.put(buffer);
+         this.volume = 0.0F;
+
+         for (int i = 0; i < available; i++) {
+            this.volume = Math.max(Math.abs((float)buffer.getShort(0) / 65535.0F), this.volume);
+         }
+
+         this.captureWaveform(buffer, available);
+      }
+   }
+
+   public void cleanup() {
+      ALC11.alcCaptureStop(this.captureDevice);
+      ALC11.alcCaptureCloseDevice(this.captureDevice);
+      this.buffer.flip();
+      if (!this.cancelled && this.consumer != null) {
+         byte[] pcm = new byte[this.buffer.limit()];
+         this.buffer.get(pcm);
+         this.consumer.accept(new Wave(1, 1, 44100, 16, pcm));
+      }
+
+      MemoryUtil.memFree(this.buffer);
+      this.buffer = null;
+   }
+
+   @Override
+   public void run() {
+      this.init();
+
+      while (this.running) {
+         this.pollAndProcess();
+
+         try {
+            Thread.sleep(50L);
+         } catch (InterruptedException var2) {
+            var2.printStackTrace();
+         }
+      }
+
+      this.cleanup();
+   }
+}

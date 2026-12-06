@@ -1,0 +1,134 @@
+package mchorse.bbs_mod.utils.undo;
+
+import java.util.LinkedList;
+import java.util.List;
+
+public class UndoManager<T> {
+   private List<IUndo<T>> undos = new LinkedList<>();
+   private int position = -1;
+   private int limit = 20;
+   private IUndoListener<T> callback;
+   private boolean simpleMerge;
+
+   public UndoManager() {
+   }
+
+   public UndoManager(int limit) {
+      this.limit = limit;
+   }
+
+   public UndoManager(IUndoListener<T> callback) {
+      this.callback = callback;
+   }
+
+   public UndoManager(int limit, IUndoListener<T> callback) {
+      this.limit = limit;
+      this.callback = callback;
+   }
+
+   public UndoManager<T> simpleMerge() {
+      this.simpleMerge = true;
+      return this;
+   }
+
+   public IUndoListener<T> getCallback() {
+      return this.callback;
+   }
+
+   public void setCallback(IUndoListener<T> callback) {
+      this.callback = callback;
+   }
+
+   public List<IUndo<T>> getUndos() {
+      return this.undos;
+   }
+
+   public IUndo<T> getCurrentUndo() {
+      return this.position >= 0 && this.position < this.undos.size() ? this.undos.get(this.position) : null;
+   }
+
+   public int getCurrentUndoIndex() {
+      return this.position;
+   }
+
+   public int getTotalUndos() {
+      return this.undos.size();
+   }
+
+   public void markLastUndoNoMerging() {
+      IUndo<T> undo = this.getCurrentUndo();
+      if (undo != null) {
+         undo.noMerging();
+      }
+   }
+
+   public IUndo<T> pushApplyUndo(IUndo<T> undo, T context) {
+      IUndo<T> newUndo = this.pushUndo(undo);
+      newUndo.redo(context);
+      if (this.callback != null) {
+         this.callback.handleUndo(undo, true);
+      }
+
+      return newUndo;
+   }
+
+   public IUndo<T> pushUndo(IUndo<T> undo) {
+      IUndo<T> present = this.position == -1 ? null : this.undos.get(this.position);
+      if (present != null && this.checkMergeability(present, undo)) {
+         this.removeConsequent();
+         present.merge(undo);
+      } else {
+         if (this.position + 1 >= this.limit) {
+            this.undos.remove(0);
+         } else {
+            this.removeConsequent();
+            this.position++;
+         }
+
+         present = undo;
+         this.undos.add(undo);
+      }
+
+      return present;
+   }
+
+   private boolean checkMergeability(IUndo<T> present, IUndo<T> undo) {
+      return this.simpleMerge ? present.isMergeable(undo) : present.isMergeable(undo) && undo.isMergeable(present);
+   }
+
+   protected void removeConsequent() {
+      while (this.undos.size() > this.position + 1) {
+         this.undos.remove(this.undos.size() - 1);
+      }
+   }
+
+   public boolean undo(T context) {
+      if (this.position < 0) {
+         return false;
+      } else {
+         IUndo<T> undo = this.undos.get(this.position);
+         undo.undo(context);
+         this.position--;
+         if (this.callback != null) {
+            this.callback.handleUndo(undo, false);
+         }
+
+         return true;
+      }
+   }
+
+   public boolean redo(T context) {
+      if (this.position + 1 >= this.undos.size()) {
+         return false;
+      } else {
+         IUndo<T> undo = this.undos.get(this.position + 1);
+         undo.redo(context);
+         this.position++;
+         if (this.callback != null) {
+            this.callback.handleUndo(undo, true);
+         }
+
+         return true;
+      }
+   }
+}

@@ -1,0 +1,810 @@
+package mchorse.bbs_mod.ui.framework.elements.input.color;
+
+import java.nio.FloatBuffer;
+import java.util.function.Consumer;
+import mchorse.bbs_mod.BBSSettings;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.settings.values.ui.ValueColors;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIIcon;
+import mchorse.bbs_mod.ui.framework.elements.input.text.UITextbox;
+import mchorse.bbs_mod.ui.framework.elements.utils.Batcher2D;
+import mchorse.bbs_mod.ui.framework.elements.utils.EventPropagation;
+import mchorse.bbs_mod.ui.framework.elements.utils.UITabStrip;
+import mchorse.bbs_mod.ui.framework.elements.utils.UITextTab;
+import mchorse.bbs_mod.ui.utils.Area;
+import mchorse.bbs_mod.ui.utils.ScrollDirection;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.utils.Direction;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.colors.Color;
+import mchorse.bbs_mod.utils.colors.Colors;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_310;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryStack;
+
+@Environment(EnvType.CLIENT)
+public class UIColorPicker extends UIElement {
+   private static final int DRAG_HSV_PICKER = 1;
+   private static final int DRAG_HUE = 2;
+   private static final int DRAG_HSV_ALPHA = 3;
+   private static final int DRAG_RGB_RED = 1;
+   private static final int DRAG_RGB_GREEN = 2;
+   private static final int DRAG_RGB_BLUE = 3;
+   private static final int DRAG_RGB_ALPHA = 4;
+   private static final int POPUP_PADDING = 5;
+   private static final int INPUT_HEIGHT = 20;
+   private static final int PREVIEW_SIZE = 20;
+   private static final int PREVIEW_WIDTH = 44;
+   private static final int HEADER_HEIGHT = 30;
+   private static final int POPUP_WIDTH = 180;
+   private static final int HEADER_GAP = 3;
+   private static final int TABS_HEIGHT = 16;
+   private static final int TABS_GAP = 6;
+   private static final int FIELDS_HEIGHT = 16;
+   private static final int FIELDS_GAP = 6;
+   private static final int RGB_SLIDER_HEIGHT = 50;
+   private static final int RGB_SECTION_GAP = 15;
+   private static final int HSV_SLIDER_WIDTH = 12;
+   private static final int HSV_SLIDER_GAP = 6;
+   private static final int HSV_SECTION_GAP = 15;
+   private static final int PALETTE_GAP = 15;
+   private static final int WINDOW_BOTTOM_GAP = 4;
+   private static final int SLIDER_INSET = 7;
+   private static final int EYEDROPPER_SIZE = 20;
+   private static final int SAMPLE_SIZE = 16;
+   private static final ValueColors RECENT_COLORS_FALLBACK = new ValueColors("recent");
+   public Color color = new Color();
+   public Consumer<Integer> callback;
+   public UITextbox input;
+   public UIIcon eyedropper;
+   public UITabStrip tabs;
+   public UIColorFields fields;
+   public UIColorPalette recent;
+   public UIColorPalette favorite;
+   public boolean editAlpha;
+   public Area picker = new Area();
+   public Area hue = new Area();
+   public Area red = new Area();
+   public Area green = new Area();
+   public Area blue = new Area();
+   public Area alpha = new Area();
+   public Area preview = new Area();
+   private int dragging = -1;
+   private final Color hsv = new Color();
+   private final Color tempColor = new Color();
+   private final Color tempColor2 = new Color();
+   private final Color initial = new Color();
+   private boolean layoutHsv;
+   private boolean hexError;
+   private boolean picking;
+   private int sampled;
+   private final Color sampledColor = new Color();
+
+   public static void renderAlphaPreviewQuad(Batcher2D batcher, int x1, int y1, int x2, int y2, Color color) {
+      int argb = color.getARGBColor();
+      batcher.splitBox((float)x1, (float)y1, (float)x2, (float)y2, Colors.opaque(argb), argb);
+   }
+
+   public UIColorPicker(Consumer<Integer> callback) {
+      this.callback = callback;
+      this.input = new UITextbox(7, this::applyColorFromHexInput) {
+         @Override
+         public void unfocus(UIContext context) {
+            super.unfocus(context);
+            UIColorPicker.this.syncHexInputAfterEdit();
+         }
+      };
+      this.input.context(menu -> menu.action(Icons.FAVORITE, UIKeys.COLOR_CONTEXT_FAVORITES_ADD, () -> this.addToFavorites(this.color)));
+      this.eyedropper = new UIIcon(Icons.EYEDROPPER, b -> this.picking = !this.picking);
+      this.eyedropper.highlight(() -> this.picking, Direction.BOTTOM);
+      this.eyedropper.tooltip(UIKeys.COLOR_EYEDROPPER);
+      this.tabs = new UITabStrip(ScrollDirection.HORIZONTAL) {
+         @Override
+         protected boolean pressTab(int index, UIContext context) {
+            this.select(index);
+            return true;
+         }
+      };
+      this.tabs.fixed();
+      this.tabs.active(() -> this.isHsvPicker() ? 0 : 1);
+      this.tabs.onSelect(index -> this.setHsvPicker(index == 0));
+      this.tabs.addTab(new UITextTab(IKey.constant("HSV"))).w(48).h(16);
+      this.tabs.addTab(new UITextTab(IKey.constant("RGB"))).w(48).h(16);
+      this.fields = new UIColorFields(this::applyChannel);
+      this.recent = new UIColorPalette(this.getRecentColors(), this::pickFromPalette).editable();
+      this.recent.onChanged(this::resize);
+      this.recent.context(menu -> {
+         Color color = this.recent.getColor(this.recent.getIndex(this.getContext()));
+         if (color != null) {
+            menu.action(Icons.FAVORITE, UIKeys.COLOR_CONTEXT_FAVORITES_ADD, () -> this.addToFavorites(color));
+         }
+      });
+      this.favorite = new UIColorPalette(BBSSettings.favoriteColors, this::pickFromPalette).editable().sortable();
+      this.favorite.onChanged(this::resize);
+      this.favorite.context(menu -> {
+         int index = this.favorite.getIndex(this.getContext());
+         if (this.favorite.hasColor(index)) {
+            menu.action(Icons.REMOVE, UIKeys.COLOR_CONTEXT_FAVORITES_REMOVE, () -> this.removeFromFavorites(index));
+         }
+      });
+      this.eventPropagataion(EventPropagation.BLOCK_INSIDE).add(this.input, this.eyedropper, this.tabs, this.fields, this.favorite, this.recent);
+   }
+
+   public UIColorPicker editAlpha() {
+      this.editAlpha = true;
+      this.input.textbox.setLength(9);
+      return this;
+   }
+
+   public void updateField() {
+      this.syncFields();
+      if (!this.input.isFocused()) {
+         this.syncHexInputAfterEdit();
+      }
+   }
+
+   private void syncFields() {
+      boolean hsv = this.layoutHsv;
+      this.fields.mode(hsv, this.editAlpha);
+      if (hsv) {
+         this.fields.update(this.hsv.r, this.hsv.g, this.hsv.b, this.hsv.a);
+      } else {
+         this.fields.update(this.color.r, this.color.g, this.color.b, this.color.a);
+      }
+   }
+
+   private void applyChannel(int channel, float value) {
+      if (this.layoutHsv) {
+         this.hsv.set(value, channel + 1);
+         this.syncColorFromHsv();
+      } else {
+         this.color.set(value, channel + 1);
+         this.syncHsvFromColor();
+      }
+
+      this.notifyColorChanged();
+   }
+
+   private void syncHexInputAfterEdit() {
+      this.input.setText(this.color.stringify(this.editAlpha));
+      this.setHexError(false);
+   }
+
+   private void applyColorFromHexInput(String string) {
+      int digits = this.hexDigits(string);
+      if (digits != 6 && digits != 8) {
+         this.setHexError(false);
+      } else {
+         int parsed;
+         try {
+            parsed = Colors.parseWithException(string.trim());
+         } catch (Exception var5) {
+            this.setHexError(true);
+            return;
+         }
+
+         this.setHexError(false);
+         this.setValue(parsed, digits == 8);
+         this.notifyColorChanged();
+      }
+   }
+
+   private int hexDigits(String raw) {
+      if (raw == null) {
+         return -1;
+      } else {
+         String t = raw.trim();
+         return t.startsWith("#") ? t.length() - 1 : t.length();
+      }
+   }
+
+   private void setHexError(boolean error) {
+      if (this.hexError != error) {
+         this.hexError = error;
+         this.input.setColor(error ? -49063 : -1);
+      }
+   }
+
+   protected void callback() {
+      if (this.callback != null) {
+         this.callback.accept(this.editAlpha ? this.color.getARGBColor() : this.color.getRGBColor());
+      }
+   }
+
+   public void setColor(int color) {
+      this.setValue(color);
+      this.updateField();
+   }
+
+   public void setValue(int color) {
+      this.setValue(color, this.editAlpha);
+   }
+
+   public void setValue(int color, boolean withAlpha) {
+      float alpha = this.color.a;
+      this.color.set(color, withAlpha && this.editAlpha);
+      if (this.editAlpha && !withAlpha) {
+         this.color.a = alpha;
+      }
+
+      this.syncHsvFromColor();
+   }
+
+   public void setup(int x, int y) {
+      this.xy(x, y);
+      this.initial.copy(this.color);
+      this.setHexError(false);
+   }
+
+   private void notifyColorChanged() {
+      this.updateField();
+      this.callback();
+   }
+
+   private void syncHsvFromColor() {
+      Colors.RGBtoHSV(this.hsv, this.color.r, this.color.g, this.color.b);
+      this.hsv.a = this.color.a;
+   }
+
+   private void syncColorFromHsv() {
+      Colors.HSVtoRGB(this.color, this.hsv.r, this.hsv.g, this.hsv.b);
+      this.color.a = this.hsv.a;
+   }
+
+   private int readPixelUnderCursor(UIContext context) {
+      class_310 mc = class_310.method_1551();
+      int width = mc.method_22683().method_4480();
+      int height = mc.method_22683().method_4507();
+      if (width > 0 && height > 0 && context.menu.width > 0) {
+         context.batcher.flush();
+         float scale = (float)width / (float)context.menu.width;
+         int x = MathUtils.clamp(Math.round((float)context.globalX(context.mouseX) * scale), 0, width - 1);
+         int y = MathUtils.clamp(height - 1 - Math.round((float)context.globalY(context.mouseY) * scale), 0, height - 1);
+         MemoryStack stack = MemoryStack.stackPush();
+
+         int var10;
+         try {
+            FloatBuffer floats = stack.mallocFloat(4);
+            GL11.glReadPixels(x, y, 1, 1, 6408, 5126, floats);
+            var10 = this.sampledColor.set(floats.get(0), floats.get(1), floats.get(2), this.color.a).getARGBColor();
+         } catch (Throwable var12) {
+            if (stack != null) {
+               try {
+                  stack.close();
+               } catch (Throwable var11) {
+                  var12.addSuppressed(var11);
+               }
+            }
+
+            throw var12;
+         }
+
+         if (stack != null) {
+            stack.close();
+         }
+
+         return var10;
+      } else {
+         return this.color.getARGBColor();
+      }
+   }
+
+   private void applySample() {
+      this.picking = false;
+      this.setValue(this.sampled, this.editAlpha);
+      this.notifyColorChanged();
+   }
+
+   private void pickFromPalette(Color color) {
+      this.setColor(color.getARGBColor());
+      this.notifyColorChanged();
+   }
+
+   public void applyOpaqueColor(Color color) {
+      this.setValue(color.getRGBColor(), false);
+      this.notifyColorChanged();
+   }
+
+   private ValueColors getRecentColors() {
+      return BBSSettings.recentColors == null ? RECENT_COLORS_FALLBACK : BBSSettings.recentColors;
+   }
+
+   private void addToRecent() {
+      this.getRecentColors().addColor(this.color);
+   }
+
+   private void addToFavorites(Color color) {
+      BBSSettings.favoriteColors.addColor(color);
+      this.resize();
+   }
+
+   private void removeFromFavorites(int index) {
+      BBSSettings.favoriteColors.remove(index);
+      this.resize();
+   }
+
+   private void closePicker() {
+      this.removeFromParent();
+      if (!this.color.equals(this.initial)) {
+         this.addToRecent();
+      }
+   }
+
+   private void cancelPicker() {
+      this.removeFromParent();
+      this.revertToInitial();
+   }
+
+   private void revertToInitial() {
+      if (!this.color.equals(this.initial)) {
+         this.color.copy(this.initial);
+         this.syncHsvFromColor();
+         this.notifyColorChanged();
+      }
+   }
+
+   @Override
+   public void resize() {
+      UIColorPicker.PickerLayout layout = this.createLayout();
+      this.layoutHsv = layout.hsv;
+      this.w(layout.width);
+      this.h(layout.height);
+      if (this.resizer != null) {
+         this.resizer.apply(this.area);
+      }
+
+      this.afterResizeApplied();
+      this.applyLayout(layout);
+      this.input.resize();
+      this.eyedropper.resize();
+      this.tabs.resize();
+      this.syncFields();
+      this.fields.resize();
+      this.favorite.resize();
+      this.recent.resize();
+      if (this.resizer != null) {
+         this.resizer.postApply(this.area);
+      }
+   }
+
+   private UIColorPicker.PickerLayout createLayout() {
+      UIColorPicker.PickerLayout layout = new UIColorPicker.PickerLayout();
+      layout.hsv = this.isHsvPicker();
+      layout.width = 180;
+      layout.paletteWidth = layout.width - 10;
+      layout.favoriteHeight = this.favorite.isEmpty() ? 0 : this.favorite.getHeight(layout.paletteWidth);
+      layout.recentHeight = this.recent.isEmpty() ? 0 : this.recent.getHeight(layout.paletteWidth);
+      layout.tabsY = 30;
+      layout.surfaceY = layout.tabsY + 16 + 6;
+      layout.surfaceHeight = layout.hsv ? this.hsvSize(layout.paletteWidth) : 50;
+      layout.fieldsY = layout.surfaceY + layout.surfaceHeight + 6;
+      layout.paletteY = layout.fieldsY + 16 + (layout.hsv ? 15 : 15);
+      layout.favoriteY = layout.paletteY;
+      layout.recentY = layout.favoriteHeight > 0 ? layout.paletteY + layout.favoriteHeight + 15 : layout.paletteY;
+      layout.height = layout.paletteY;
+      if (layout.favoriteHeight > 0) {
+         layout.height = layout.height + layout.favoriteHeight;
+      }
+
+      if (layout.favoriteHeight > 0 && layout.recentHeight > 0) {
+         layout.height += 15;
+      }
+
+      if (layout.recentHeight > 0) {
+         layout.height = layout.height + layout.recentHeight + 4;
+      } else if (layout.favoriteHeight > 0) {
+         layout.height += 15;
+      }
+
+      return layout;
+   }
+
+   private void applyLayout(UIColorPicker.PickerLayout layout) {
+      int contentX = this.area.x + 5;
+      int surfaceY = this.area.y + layout.surfaceY;
+      int headerY = this.area.y + 5;
+      int previewX = this.area.ex() - 5 - 44;
+      int eyedropperX = previewX - 3 - 20;
+      this.preview.set(previewX, headerY, 44, 20);
+      this.eyedropper.set(eyedropperX, headerY, 20, 20);
+      this.input.set(contentX, headerY, eyedropperX - 3 - contentX, 20);
+      this.tabs.set(contentX, this.area.y + layout.tabsY, layout.paletteWidth, 16);
+      if (layout.hsv) {
+         this.layoutHsv(contentX, surfaceY, layout.paletteWidth);
+      } else {
+         this.layoutRgb(contentX, surfaceY, layout.paletteWidth);
+      }
+
+      this.fields.set(contentX, this.area.y + layout.fieldsY, layout.paletteWidth, 16);
+      this.favorite.set(contentX, this.area.y + layout.favoriteY, layout.paletteWidth, layout.favoriteHeight);
+      this.recent.set(contentX, this.area.y + layout.recentY, layout.paletteWidth, layout.recentHeight);
+   }
+
+   private int hsvSize(int width) {
+      int sliders = 18 + (this.editAlpha ? 18 : 0);
+      return width - sliders;
+   }
+
+   private void layoutHsv(int x, int y, int width) {
+      int size = this.hsvSize(width);
+      this.picker.set(x, y, size, size);
+      this.hue.set(this.picker.ex() + 6, y, 12, size);
+      if (this.editAlpha) {
+         this.alpha.set(this.hue.ex() + 6, y, 12, size);
+      } else {
+         this.alpha.set(0, 0, 0, 0);
+      }
+
+      this.red.set(0, 0, 0, 0);
+      this.green.set(0, 0, 0, 0);
+      this.blue.set(0, 0, 0, 0);
+   }
+
+   private void layoutRgb(int x, int y, int width) {
+      int components = this.editAlpha ? 4 : 3;
+      int sliderHeight = 50 / components;
+      int remainder = 50 - sliderHeight * components;
+      this.red.set(x, y, width, sliderHeight);
+      if (this.editAlpha) {
+         this.green.set(x, y + sliderHeight, width, sliderHeight);
+         this.blue.set(x, y + sliderHeight * 2, width, sliderHeight + remainder);
+         this.alpha.set(x, y + 50 - sliderHeight, width, sliderHeight);
+      } else {
+         this.green.set(x, y + sliderHeight, width, sliderHeight + remainder);
+         this.blue.set(x, y + 50 - sliderHeight, width, sliderHeight);
+         this.alpha.set(0, 0, 0, 0);
+      }
+
+      this.picker.set(0, 0, 0, 0);
+      this.hue.set(0, 0, 0, 0);
+   }
+
+   @Override
+   public boolean subMouseClicked(UIContext context) {
+      if (this.picking) {
+         if (context.mouseButton == 0 && !this.eyedropper.area.isInside(context)) {
+            this.applySample();
+            return true;
+         }
+
+         if (context.mouseButton == 1) {
+            this.picking = false;
+            return true;
+         }
+      }
+
+      if (context.mouseButton == 0 && this.isOverInitial(context)) {
+         this.revertToInitial();
+         return true;
+      } else if (this.beginDragging(context)) {
+         return true;
+      } else {
+         if (!this.area.isInside(context)) {
+            this.closePicker();
+         }
+
+         return super.subMouseClicked(context);
+      }
+   }
+
+   @Override
+   public boolean subMouseReleased(UIContext context) {
+      this.dragging = -1;
+      return super.subMouseReleased(context);
+   }
+
+   @Override
+   protected boolean subKeyPressed(UIContext context) {
+      if (context.isPressed(256)) {
+         if (this.picking) {
+            this.picking = false;
+            return true;
+         } else {
+            this.cancelPicker();
+            return true;
+         }
+      } else {
+         return super.subKeyPressed(context);
+      }
+   }
+
+   @Override
+   public void render(UIContext context) {
+      if (this.layoutHsv != this.isHsvPicker()) {
+         this.resize();
+      }
+
+      this.handleDragging(context);
+      if (this.picking) {
+         this.sampled = this.readPixelUnderCursor(context);
+      }
+
+      this.renderBackground(context);
+      this.renderPreview(context);
+      if (this.layoutHsv) {
+         this.renderHsv(context);
+      } else {
+         this.renderRgb(context);
+      }
+
+      this.renderPaletteLabels(context);
+      super.render(context);
+      if (this.picking) {
+         this.renderSample(context);
+      }
+   }
+
+   private void renderSample(UIContext context) {
+      int x = context.mouseX + 10;
+      int y = context.mouseY + 10;
+      context.requestCursor(221187);
+      context.batcher.box((float)(x - 1), (float)(y - 1), (float)(x + 16 + 1), (float)(y + 16 + 1), -16777216);
+      context.batcher.box((float)x, (float)y, (float)(x + 16), (float)(y + 16), Colors.opaque(this.sampled));
+      context.batcher.textCard(this.sampledColor.stringify(), (float)(x + 16 + 4), (float)(y + (16 - context.batcher.getFont().getHeight()) / 2));
+   }
+
+   private boolean beginDragging(UIContext context) {
+      if (this.layoutHsv) {
+         if (this.picker.isInside(context)) {
+            this.dragging = 1;
+            return true;
+         } else if (this.hue.isInside(context)) {
+            this.dragging = 2;
+            return true;
+         } else if (this.editAlpha && this.alpha.isInside(context)) {
+            this.dragging = 3;
+            return true;
+         } else {
+            return false;
+         }
+      } else if (this.red.isInside(context)) {
+         this.dragging = 1;
+         return true;
+      } else if (this.green.isInside(context)) {
+         this.dragging = 2;
+         return true;
+      } else if (this.blue.isInside(context)) {
+         this.dragging = 3;
+         return true;
+      } else if (this.editAlpha && this.alpha.isInside(context)) {
+         this.dragging = 4;
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   private void handleDragging(UIContext context) {
+      if (this.dragging >= 0) {
+         if (this.layoutHsv) {
+            this.handleHsvDragging(context);
+         } else {
+            this.handleRgbDragging(context);
+         }
+      }
+   }
+
+   private void handleHsvDragging(UIContext context) {
+      if (this.dragging == 1) {
+         this.hsv.g = MathUtils.clamp((float)(context.mouseX - this.picker.x) / (float)this.picker.w, 0.0F, 1.0F);
+         this.hsv.b = 1.0F - MathUtils.clamp((float)(context.mouseY - this.picker.y) / (float)this.picker.h, 0.0F, 1.0F);
+      } else if (this.dragging == 2) {
+         this.hsv.r = MathUtils.clamp((float)(context.mouseY - this.hue.y) / (float)this.hue.h, 0.0F, 1.0F);
+      } else if (this.dragging == 3 && this.editAlpha) {
+         this.hsv.a = 1.0F - MathUtils.clamp((float)(context.mouseY - this.alpha.y) / (float)this.alpha.h, 0.0F, 1.0F);
+      }
+
+      this.syncColorFromHsv();
+      this.notifyColorChanged();
+   }
+
+   private void handleRgbDragging(UIContext context) {
+      Area slider = this.rgbSlider(this.dragging);
+      float factor = (float)(context.mouseX - (slider.x + 7)) / (float)(slider.w - 14);
+      this.color.set(MathUtils.clamp(factor, 0.0F, 1.0F), this.dragging);
+      this.syncHsvFromColor();
+      this.notifyColorChanged();
+   }
+
+   private Area rgbSlider(int channel) {
+      switch (channel) {
+         case 1:
+            return this.red;
+         case 2:
+            return this.green;
+         case 3:
+            return this.blue;
+         default:
+            return this.alpha;
+      }
+   }
+
+   private int markerX(Area slider, float value) {
+      return slider.x + 7 + (int)((float)(slider.w - 14) * value);
+   }
+
+   private boolean isHsvPicker() {
+      return BBSSettings.colorPickerHsvTab.get();
+   }
+
+   private void setHsvPicker(boolean hsv) {
+      if (this.isHsvPicker() != hsv) {
+         BBSSettings.colorPickerHsvTab.set(Boolean.valueOf(hsv));
+         this.dragging = -1;
+         this.syncFields();
+         this.resize();
+      }
+   }
+
+   private void renderHsv(UIContext context) {
+      this.renderSliderBackdrop(context.batcher, this.picker, this.editAlpha ? this.alpha.ex() : this.hue.ex());
+      this.renderHsvSquare(context.batcher);
+      this.renderHueSlider(context.batcher);
+      if (this.editAlpha) {
+         this.renderAlphaSlider(context.batcher);
+      }
+
+      context.batcher.outline((float)this.picker.x, (float)this.picker.y, (float)this.picker.ex(), (float)this.picker.ey(), 1140850688);
+      context.batcher.outline((float)this.hue.x, (float)this.hue.y, (float)this.hue.ex(), (float)this.hue.ey(), 1140850688);
+      if (this.editAlpha) {
+         context.batcher.outline((float)this.alpha.x, (float)this.alpha.y, (float)this.alpha.ex(), (float)this.alpha.ey(), 1140850688);
+      }
+
+      this.renderSquareMarker(
+         context.batcher,
+         this.picker.x + (int)((float)(this.picker.w - 1) * this.hsv.g),
+         this.picker.y + (int)((float)(this.picker.h - 1) * (1.0F - this.hsv.b))
+      );
+      this.renderMarker(context.batcher, this.hue.mx(), this.hue.y + (int)((float)(this.hue.h - 1) * this.hsv.r));
+      if (this.editAlpha) {
+         this.renderMarker(context.batcher, this.alpha.mx(), this.alpha.y + (int)((float)(this.alpha.h - 1) * (1.0F - this.hsv.a)));
+      }
+   }
+
+   private void renderRgb(UIContext context) {
+      if (this.editAlpha) {
+         context.batcher.iconArea(Icons.CHECKBOARD, (float)this.alpha.x, (float)this.red.y, (float)this.alpha.w, (float)(this.alpha.ey() - this.red.y));
+      }
+
+      this.renderRgbSlider(
+         context.batcher, this.red, this.tempColor.copy(this.color).set(0.0F, 1).getARGBColor(), this.tempColor2.copy(this.color).set(1.0F, 1).getARGBColor()
+      );
+      this.renderRgbSlider(
+         context.batcher, this.green, this.tempColor.copy(this.color).set(0.0F, 2).getARGBColor(), this.tempColor2.copy(this.color).set(1.0F, 2).getARGBColor()
+      );
+      this.renderRgbSlider(
+         context.batcher, this.blue, this.tempColor.copy(this.color).set(0.0F, 3).getARGBColor(), this.tempColor2.copy(this.color).set(1.0F, 3).getARGBColor()
+      );
+      if (this.editAlpha) {
+         this.renderRgbSlider(
+            context.batcher,
+            this.alpha,
+            this.tempColor.copy(this.color).set(0.0F, 4).getARGBColor(),
+            this.tempColor2.copy(this.color).set(1.0F, 4).getARGBColor()
+         );
+      }
+
+      context.batcher
+         .outline((float)this.red.x, (float)this.red.y, (float)this.red.ex(), this.editAlpha ? (float)this.alpha.ey() : (float)this.blue.ey(), 1140850688);
+      this.renderMarker(context.batcher, this.markerX(this.red, this.color.r), this.red.my());
+      this.renderMarker(context.batcher, this.markerX(this.green, this.color.g), this.green.my());
+      this.renderMarker(context.batcher, this.markerX(this.blue, this.color.b), this.blue.my());
+      if (this.editAlpha) {
+         this.renderMarker(context.batcher, this.markerX(this.alpha, this.color.a), this.alpha.my());
+      }
+   }
+
+   private void renderPaletteLabels(UIContext context) {
+      if (!this.favorite.isEmpty()) {
+         context.batcher.text(UIKeys.COLOR_FAVORITE.get(), (float)this.favorite.area.x, (float)(this.favorite.area.y - 10), -7829368);
+      }
+
+      if (!this.recent.isEmpty()) {
+         context.batcher.text(UIKeys.COLOR_RECENT.get(), (float)this.recent.area.x, (float)(this.recent.area.y - 10), -7829368);
+      }
+   }
+
+   private void renderHsvSquare(Batcher2D batcher) {
+      int hueColor = Colors.HSVtoRGB(this.tempColor, this.hsv.r, 1.0F, 1.0F).getARGBColor();
+      batcher.gradientHBox((float)this.picker.x, (float)this.picker.y, (float)this.picker.ex(), (float)this.picker.ey(), -1, hueColor);
+      batcher.gradientVBox((float)this.picker.x, (float)this.picker.y, (float)this.picker.ex(), (float)this.picker.ey(), 0, -16777216);
+   }
+
+   private void renderHueSlider(Batcher2D batcher) {
+      for (int i = 0; i < 6; i++) {
+         float a = (float)i / 6.0F;
+         float b = (float)(i + 1) / 6.0F;
+         int top = Colors.HSVtoRGB(this.tempColor, a, 1.0F, 1.0F).getARGBColor();
+         int bottom = Colors.HSVtoRGB(this.tempColor2, b, 1.0F, 1.0F).getARGBColor();
+         batcher.gradientVBox(
+            (float)this.hue.x, (float)this.hue.y + (float)this.hue.h * a, (float)this.hue.ex(), (float)this.hue.y + (float)this.hue.h * b, top, bottom
+         );
+      }
+   }
+
+   private void renderAlphaSlider(Batcher2D batcher) {
+      int opaque = Colors.HSVtoRGB(this.tempColor, this.hsv.r, this.hsv.g, this.hsv.b).getARGBColor();
+      this.tempColor2.copy(this.tempColor).a = 0.0F;
+      batcher.iconArea(Icons.CHECKBOARD, (float)this.alpha.x, (float)this.alpha.y, (float)this.alpha.w, (float)this.alpha.h);
+      batcher.gradientVBox((float)this.alpha.x, (float)this.alpha.y, (float)this.alpha.ex(), (float)this.alpha.ey(), opaque, this.tempColor2.getARGBColor());
+   }
+
+   private void renderRgbSlider(Batcher2D batcher, Area area, int left, int right) {
+      batcher.gradientHBox((float)area.x, (float)area.y, (float)area.ex(), (float)area.ey(), left, right);
+   }
+
+   private void renderSliderBackdrop(Batcher2D batcher, Area picker, int right) {
+      batcher.box((float)(picker.x - 1), (float)(picker.y - 1), (float)(right + 1), (float)(picker.ey() + 1), BBSSettings.deepSurface());
+   }
+
+   public void renderRect(Batcher2D batcher, int x1, int y1, int x2, int y2) {
+      this.renderSwatch(batcher, x1, y1, x2, y2, this.color);
+   }
+
+   private void renderBackground(UIContext context) {
+      context.batcher
+         .dropShadow(
+            this.area.x, this.area.y, this.area.ex(), this.area.ey(), 10, BBSSettings.panelShadowOpaqueColor(), BBSSettings.panelShadowTransparentColor()
+         );
+      this.area.render(context.batcher, BBSSettings.raisedSurface());
+   }
+
+   private void renderSwatch(Batcher2D batcher, int x1, int y1, int x2, int y2, Color color) {
+      if (this.editAlpha) {
+         batcher.iconArea(Icons.CHECKBOARD, (float)x1, (float)y1, (float)(x2 - x1), (float)(y2 - y1));
+         renderAlphaPreviewQuad(batcher, x1, y1, x2, y2, color);
+      } else {
+         batcher.box((float)x1, (float)y1, (float)x2, (float)y2, color.getARGBColor());
+      }
+   }
+
+   private void renderPreview(UIContext context) {
+      Batcher2D batcher = context.batcher;
+      int half = this.preview.x + this.preview.w / 2;
+      this.renderSwatch(batcher, this.preview.x, this.preview.y, half, this.preview.ey(), this.initial);
+      this.renderSwatch(batcher, half, this.preview.y, this.preview.ex(), this.preview.ey(), this.color);
+      batcher.box((float)half, (float)this.preview.y, (float)(half + 1), (float)this.preview.ey(), 1140850688);
+      batcher.outline((float)this.preview.x, (float)this.preview.y, (float)this.preview.ex(), (float)this.preview.ey(), 1140850688);
+      if (this.isOverInitial(context) && !this.color.equals(this.initial)) {
+         context.requestCursor(221188);
+         batcher.textCard(UIKeys.COLOR_REVERT.get(), (float)(context.mouseX + 6), (float)(context.mouseY + 10));
+      }
+   }
+
+   private boolean isOverInitial(UIContext context) {
+      return this.preview.isInside(context) && context.mouseX < this.preview.x + this.preview.w / 2;
+   }
+
+   private void renderMarker(Batcher2D batcher, int x, int y) {
+      batcher.box((float)(x - 4), (float)(y - 4), (float)(x + 4), (float)(y + 4), -16777216);
+      batcher.box((float)(x - 3), (float)(y - 3), (float)(x + 3), (float)(y + 3), -1);
+      batcher.box((float)(x - 2), (float)(y - 2), (float)(x + 2), (float)(y + 2), -3355444);
+   }
+
+   private void renderSquareMarker(Batcher2D batcher, int x, int y) {
+      batcher.outlineCenter((float)x, (float)y, 4.0F, -16777216);
+      batcher.outlineCenter((float)x, (float)y, 3.0F, -1);
+   }
+
+   @Environment(EnvType.CLIENT)
+   private static class PickerLayout {
+      public boolean hsv;
+      public int width;
+      public int height;
+      public int paletteWidth;
+      public int tabsY;
+      public int surfaceY;
+      public int surfaceHeight;
+      public int fieldsY;
+      public int paletteY;
+      public int favoriteY;
+      public int recentY;
+      public int recentHeight;
+      public int favoriteHeight;
+   }
+}

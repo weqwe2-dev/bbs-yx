@@ -1,0 +1,157 @@
+package mchorse.bbs_mod.utils.keyframes;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import mchorse.bbs_mod.settings.values.base.BaseValue;
+import mchorse.bbs_mod.settings.values.base.BaseValueGroup;
+import mchorse.bbs_mod.settings.values.core.ValueList;
+import mchorse.bbs_mod.utils.clips.Clip;
+
+public class KeyframeLoops {
+   public static List<KeyframeChannel<?>> members(KeyframeChannel<?> channel, String id) {
+      List<KeyframeChannel<?>> result = new ArrayList<>();
+      BaseValue scope = channel;
+
+      while (scope.getParent() != null && !(scope instanceof Clip) && (scope == channel || !(scope.getParent() instanceof ValueList))) {
+         scope = scope.getParent();
+      }
+
+      collect(scope, id, result);
+      return result;
+   }
+
+   private static void collect(BaseValue value, String id, List<KeyframeChannel<?>> result) {
+      if (value instanceof KeyframeChannel<?> channel) {
+         if (channel.getLoop(id) != null) {
+            result.add(channel);
+         }
+      } else if (value instanceof BaseValueGroup group) {
+         for (BaseValue child : group.getAll()) {
+            collect(child, id, result);
+         }
+      }
+   }
+
+   public static boolean canCreate(List<KeyframeChannel<?>> channels, float start, float sourceEnd) {
+      if (!channels.isEmpty() && Float.isFinite(start) && Float.isFinite(sourceEnd) && !(sourceEnd <= start)) {
+         for (KeyframeChannel<?> channel : channels) {
+            boolean hasKey = false;
+
+            for (Keyframe<?> key : channel.getKeyframes()) {
+               if (key.getTick() >= start && key.getTick() <= sourceEnd) {
+                  hasKey = true;
+               }
+            }
+
+            if (!hasKey) {
+               return false;
+            }
+
+            for (KeyframeLoop loop : channel.getLoops()) {
+               if (start <= channel.getLoopEnd(loop) && sourceEnd >= loop.start()) {
+                  return false;
+               }
+            }
+         }
+
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   public static KeyframeLoop create(List<KeyframeChannel<?>> channels, float start, float sourceEnd) {
+      if (!canCreate(channels, start, sourceEnd)) {
+         return null;
+      } else {
+         KeyframeLoop loop = new KeyframeLoop(UUID.randomUUID().toString(), start, sourceEnd, sourceEnd);
+         loop = loop.withEnd(Math.min(sourceEnd + loop.period(), maxEnd(channels, loop)));
+
+         for (KeyframeChannel<?> channel : channels) {
+            channel.putLoop(loop);
+         }
+
+         return loop;
+      }
+   }
+
+   public static float maxEnd(List<KeyframeChannel<?>> channels, KeyframeLoop loop) {
+      float max = Float.MAX_VALUE;
+
+      for (KeyframeChannel<?> channel : channels) {
+         for (Keyframe<?> key : channel.getKeyframes()) {
+            if (key.getTick() > loop.sourceEnd()) {
+               max = Math.min(max, key.getTick());
+               break;
+            }
+         }
+
+         for (KeyframeLoop other : channel.getLoops()) {
+            if (!other.id().equals(loop.id()) && other.start() > loop.start()) {
+               max = Math.min(max, other.start());
+            }
+         }
+      }
+
+      return max;
+   }
+
+   public static void resize(List<KeyframeChannel<?>> channels, String id, float end) {
+      if (!channels.isEmpty() && Float.isFinite(end)) {
+         KeyframeLoop loop = channels.get(0).getLoop(id);
+         if (loop != null) {
+            KeyframeLoop resized = loop.withEnd(Math.min(end, maxEnd(channels, loop)));
+
+            for (KeyframeChannel<?> channel : channels) {
+               channel.putLoop(resized);
+            }
+         }
+      }
+   }
+
+   public static void move(List<KeyframeChannel<?>> channels, String id, float delta) {
+      if (!channels.isEmpty() && Float.isFinite(delta)) {
+         KeyframeLoop loop = channels.get(0).getLoop(id);
+         if (loop != null) {
+            float min = -loop.start();
+            float max = Float.MAX_VALUE;
+
+            for (KeyframeChannel<?> channel : channels) {
+               for (Keyframe<?> key : channel.getKeyframes()) {
+                  float tick = key.getTick();
+                  if (tick < loop.start()) {
+                     min = Math.max(min, Math.nextUp(tick) - loop.start());
+                  } else if (tick > loop.sourceEnd()) {
+                     max = Math.min(max, tick - loop.end());
+                  }
+               }
+
+               for (KeyframeLoop other : channel.getLoops()) {
+                  if (!other.id().equals(id)) {
+                     if (other.start() < loop.start()) {
+                        min = Math.max(min, Math.nextUp(other.end()) - loop.start());
+                     } else {
+                        max = Math.min(max, Math.nextDown(other.start()) - loop.end());
+                     }
+                  }
+               }
+            }
+
+            delta = Math.max(min, Math.min(max, delta));
+            if (delta != 0.0F) {
+               for (KeyframeChannel<?> channel : channels) {
+                  for (Keyframe<?> keyx : channel.getKeyframes()) {
+                     if (loop.containsSource(keyx.getTick())) {
+                        keyx.setTick(keyx.getTick() + delta);
+                     }
+                  }
+
+                  channel.putLoop(loop.move(delta));
+                  channel.sort();
+               }
+            }
+         }
+      }
+   }
+}

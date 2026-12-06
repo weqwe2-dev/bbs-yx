@@ -1,0 +1,318 @@
+package mchorse.bbs_mod.camera;
+
+import mchorse.bbs_mod.BBSSettings;
+import mchorse.bbs_mod.camera.data.Position;
+import mchorse.bbs_mod.graphics.window.Window;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.utils.keys.KeyCombo;
+import mchorse.bbs_mod.utils.Factor;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.interps.Lerps;
+import mchorse.bbs_mod.utils.joml.Matrices;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_310;
+import org.joml.Matrix3f;
+import org.joml.Vector3d;
+import org.joml.Vector3f;
+import org.joml.Vector3i;
+import org.joml.Vector4i;
+
+@Environment(EnvType.CLIENT)
+public class OrbitCamera {
+   public Vector3d position = new Vector3d();
+   public Vector3f rotation = new Vector3f();
+   public final Factor speed = new Factor(20, 1, 40, x -> {
+      if (x <= 10) {
+         return (double)x.intValue() / 100.0;
+      } else if (x <= 20) {
+         return (double)(x - 10) / 10.0;
+      } else {
+         return x <= 30 ? (double)(x - 20) / 1.0 : (double)(x - 30) * 10.0;
+      }
+   });
+   public float fov;
+   protected final Vector3d targetPosition = new Vector3d();
+   protected final Vector3f targetRotation = new Vector3f();
+   protected float targetFov;
+   protected int dragging = -1;
+   protected int lastX;
+   protected int lastY;
+   public static final float SPEED_LOW = 0.05F;
+   public static final float SPEED_NORMAL = 0.25F;
+   public static final float SPEED_HIGH = 1.0F;
+   protected float low = 0.05F;
+   protected float normal = 0.25F;
+   protected float high = 1.0F;
+   protected Vector3d finalPosition = new Vector3d();
+   protected Vector3i velocityPosition = new Vector3i();
+   protected Vector4i velocityAngle = new Vector4i();
+   protected boolean fovRoll = true;
+   protected boolean freeLook;
+
+   public void setFovRoll(boolean fovRoll) {
+      this.fovRoll = fovRoll;
+   }
+
+   public void setFreeLook(boolean freeLook) {
+      this.freeLook = freeLook;
+   }
+
+   public boolean isFreeLook() {
+      return this.freeLook;
+   }
+
+   public void reset() {
+      this.velocityPosition.set(0);
+      this.velocityAngle.set(0);
+   }
+
+   public void setup(Camera camera) {
+      this.position.set(camera.position);
+      this.rotation.set(camera.rotation);
+      this.fov = camera.fov;
+      this.syncTarget();
+   }
+
+   protected void syncTarget() {
+      this.targetPosition.set(this.position);
+      this.targetRotation.set(this.rotation);
+      this.targetFov = this.fov;
+   }
+
+   public Vector3i getVelocityPosition() {
+      return this.velocityPosition;
+   }
+
+   public Vector4i getVelocityAngle() {
+      return this.velocityAngle;
+   }
+
+   public int canStart(UIContext context) {
+      if (context.mouseButton == 0) {
+         return 0;
+      } else {
+         if (this.fovRoll) {
+            if (context.mouseButton == 1) {
+               return 1;
+            }
+
+            if (context.mouseButton == 2) {
+               return 2;
+            }
+         }
+
+         return -1;
+      }
+   }
+
+   public void from(Position position) {
+      this.reset();
+      this.position.set(position.point.x, position.point.y, position.point.z);
+      this.rotation.set(MathUtils.toRad(position.angle.pitch), MathUtils.toRad(position.angle.yaw), MathUtils.toRad(position.angle.roll));
+      this.fov = MathUtils.toRad(position.angle.fov);
+      Vector3d vector = new Vector3d(this.getFinalPosition()).sub(this.position);
+      this.position.sub(vector);
+      vector = this.getFinalPosition();
+      position.point.set(vector.x, vector.y, vector.z);
+      this.syncTarget();
+   }
+
+   public void apply(Position position) {
+      Vector3d vector = this.getFinalPosition();
+      position.point.set(vector.x, vector.y, vector.z);
+      position.angle.set(MathUtils.toDeg(this.rotation.y), MathUtils.toDeg(this.rotation.x), MathUtils.toDeg(this.rotation.z), MathUtils.toDeg(this.fov));
+   }
+
+   public void cache(int mouseX, int mouseY) {
+      this.lastX = mouseX;
+      this.lastY = mouseY;
+   }
+
+   public void start(int mouseX, int mouseY) {
+      this.start(0, mouseX, mouseY);
+   }
+
+   public void start(int mouseButton, int mouseX, int mouseY) {
+      this.dragging = mouseButton;
+      this.lastX = mouseX;
+      this.lastY = mouseY;
+   }
+
+   public void release() {
+      this.dragging = -1;
+   }
+
+   public boolean isDragging() {
+      return this.dragging >= 0;
+   }
+
+   public Vector3d getFinalPosition() {
+      return this.finalPosition.set(this.position);
+   }
+
+   public Vector3f getLook() {
+      return Matrices.rotation(this.rotation.x, (float) Math.PI - this.rotation.y);
+   }
+
+   public static float dragAngleSpeed() {
+      float factor = Window.isCtrlPressed() ? 1.0F : (Window.isAltPressed() ? 0.05F : 0.25F);
+      return 0.0125F * BBSSettings.editorCameraAngleSpeed.get() * factor;
+   }
+
+   public float getAngleSpeed() {
+      float factor = Window.isCtrlPressed() ? this.high : (Window.isAltPressed() ? this.low : this.normal);
+      return 0.0125F * BBSSettings.editorCameraAngleSpeed.get() * factor;
+   }
+
+   public float getSpeed() {
+      float factor = Window.isCtrlPressed() ? this.high : (Window.isAltPressed() ? this.low : this.normal);
+      return factor * (float)this.speed.getValue() * 0.25F * BBSSettings.editorCameraSpeed.get();
+   }
+
+   protected Vector3f rotateVector(float x, float y, float z) {
+      Matrix3f rotation = new Matrix3f();
+      Vector3f rotate = new Vector3f(x, y, z);
+      rotation.rotateY((float) Math.PI - this.rotation.y);
+      if (!BBSSettings.editorHorizontalFlight.get()) {
+         rotation.rotateX(this.rotation.x);
+      }
+
+      rotation.transform(rotate);
+      return rotate;
+   }
+
+   public boolean drag(int mouseX, int mouseY) {
+      float angleFactor = this.getAngleSpeed();
+      int dragging = this.dragging < 0 && this.freeLook ? 0 : this.dragging;
+      if (dragging != 0) {
+         if (this.fovRoll) {
+            if (dragging == 1) {
+               int x = mouseX - this.lastX;
+               if (x != 0) {
+                  this.targetRotation.z += (float)x * angleFactor;
+                  this.lastX = mouseX;
+                  this.lastY = mouseY;
+               }
+
+               return true;
+            }
+
+            if (dragging == 2) {
+               int y = mouseY - this.lastY;
+               if (y != 0) {
+                  this.targetFov += (float)y * angleFactor;
+                  this.lastX = mouseX;
+                  this.lastY = mouseY;
+               }
+
+               return true;
+            }
+         }
+
+         return false;
+      } else {
+         int x = mouseX - this.lastX;
+         int y = mouseY - this.lastY;
+         if (x != 0 || y != 0) {
+            this.targetRotation.x += (float)y * angleFactor;
+            this.targetRotation.y += (float)x * angleFactor;
+            this.lastX = mouseX;
+            this.lastY = mouseY;
+         }
+
+         return true;
+      }
+   }
+
+   public boolean scroll(int scroll) {
+      int factor = this.speed.getX();
+      this.speed.addX(scroll);
+      return this.speed.getX() != factor;
+   }
+
+   public boolean keyPressed(UIContext context) {
+      int x = this.getFactor(context, Keys.FLIGHT_LEFT, Keys.FLIGHT_RIGHT, this.velocityPosition.x);
+      int y = this.getFactor(context, Keys.FLIGHT_UP, Keys.FLIGHT_DOWN, this.velocityPosition.y);
+      int z = this.getFactor(context, Keys.FLIGHT_FORWARD, Keys.FLIGHT_BACKWARD, this.velocityPosition.z);
+      int pitch = this.getFactor(context, Keys.FLIGHT_TILT_UP, Keys.FLIGHT_TILT_DOWN, this.velocityAngle.x);
+      int yaw = this.getFactor(context, Keys.FLIGHT_PAN_LEFT, Keys.FLIGHT_PAN_RIGHT, this.velocityAngle.y);
+      boolean changed = x != this.velocityPosition.x
+         || y != this.velocityPosition.y
+         || z != this.velocityPosition.z
+         || pitch != this.velocityAngle.x
+         || yaw != this.velocityAngle.y;
+      this.velocityPosition.set(x, y, z);
+      this.velocityAngle.x = pitch;
+      this.velocityAngle.y = yaw;
+      return changed;
+   }
+
+   protected int getFactor(UIContext context, KeyCombo positive, KeyCombo negative, int x) {
+      if (context.isPressed(positive.getMainKey())) {
+         x = 1;
+      } else if (context.isPressed(negative.getMainKey())) {
+         x = -1;
+      } else if (context.isReleased(positive.getMainKey()) && x > 0 || context.isReleased(negative.getMainKey()) && x < 0) {
+         x = 0;
+      }
+
+      return x;
+   }
+
+   protected int getFactor(UIContext context, int positive, int negative, int x) {
+      if (context.isPressed(positive)) {
+         x = 1;
+      } else if (context.isPressed(negative)) {
+         x = -1;
+      } else if (context.isReleased(positive) && x > 0 || context.isReleased(negative) && x < 0) {
+         x = 0;
+      }
+
+      return x;
+   }
+
+   public boolean update(UIContext context) {
+      this.applySmoothing();
+      if (context.isFocused()) {
+         return false;
+      } else {
+         boolean changed = false;
+         if (this.velocityPosition.lengthSquared() > 0L) {
+            float lastFrameDuration = class_310.method_1551().method_60646().method_60636() * 5.0F;
+            this.targetPosition
+               .add(
+                  this.rotateVector((float)this.velocityPosition.x, 0.0F, (float)this.velocityPosition.z)
+                     .add(0.0F, (float)this.velocityPosition.y, 0.0F)
+                     .mul(this.getSpeed() * lastFrameDuration)
+               );
+            changed = true;
+         }
+
+         if (this.velocityAngle.lengthSquared() > 0L) {
+            float angleSpeed = -this.getAngleSpeed() * this.getSpeed() * (1.0F / this.normal);
+            this.targetRotation.x = this.targetRotation.x + (float)this.velocityAngle.x * angleSpeed;
+            this.targetRotation.y = this.targetRotation.y + (float)this.velocityAngle.y * angleSpeed;
+            changed = true;
+         }
+
+         return changed;
+      }
+   }
+
+   protected void applySmoothing() {
+      float smoothness = BBSSettings.editorCameraSmoothness.get();
+      if (smoothness <= 0.0F) {
+         this.position.set(this.targetPosition);
+         this.rotation.set(this.targetRotation);
+         this.fov = this.targetFov;
+      } else {
+         float dt = class_310.method_1551().method_60646().method_60636();
+         float factor = MathUtils.clamp(1.0F - (float)Math.pow((double)Math.min(smoothness, 0.99F), (double)dt), 0.0F, 1.0F);
+         this.position.lerp(this.targetPosition, (double)factor);
+         this.rotation.lerp(this.targetRotation, factor);
+         this.fov = Lerps.lerp(this.fov, this.targetFov, factor);
+      }
+   }
+}

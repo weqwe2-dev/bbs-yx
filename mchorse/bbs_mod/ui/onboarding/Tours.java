@@ -1,0 +1,83 @@
+package mchorse.bbs_mod.ui.onboarding;
+
+import java.util.List;
+import mchorse.bbs_mod.ui.UIKeys;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class Tours {
+   public static final TourChapter DASHBOARD = new TourChapter(
+      "dashboard",
+      1,
+      List.of(
+         new TourChapter.Step("dashboard.taskbar", UIKeys.ONBOARDING_TOUR_DASHBOARD_TASKBAR_TITLE, UIKeys.ONBOARDING_TOUR_DASHBOARD_TASKBAR_TEXT),
+         new TourChapter.Step("dashboard.landing", UIKeys.ONBOARDING_TOUR_DASHBOARD_LANDING_TITLE, UIKeys.ONBOARDING_TOUR_DASHBOARD_LANDING_TEXT)
+      )
+   );
+   public static final TourChapter FILM = new TourChapter(
+      "film",
+      0,
+      List.of(
+         new TourChapter.Step("film.preview", UIKeys.ONBOARDING_TOUR_FILM_PREVIEW_TITLE, UIKeys.ONBOARDING_TOUR_FILM_PREVIEW_TEXT),
+         new TourChapter.Step("film.editors", UIKeys.ONBOARDING_TOUR_FILM_EDITORS_TITLE, UIKeys.ONBOARDING_TOUR_FILM_EDITORS_TEXT),
+         new TourChapter.Step("film.timeline", UIKeys.ONBOARDING_TOUR_FILM_TIMELINE_TITLE, UIKeys.ONBOARDING_TOUR_FILM_TIMELINE_TEXT),
+         new TourChapter.Step("film.properties", UIKeys.ONBOARDING_TOUR_FILM_PROPERTIES_TITLE, UIKeys.ONBOARDING_TOUR_FILM_PROPERTIES_TEXT),
+         new TourChapter.Step("film.export", UIKeys.ONBOARDING_TOUR_FILM_EXPORT_TITLE, UIKeys.ONBOARDING_TOUR_FILM_EXPORT_TEXT)
+      )
+   );
+   public static final TourChapter MORPHING = new TourChapter(
+      "morphing",
+      0,
+      List.of(
+         new TourChapter.Step("morphing.forms", UIKeys.ONBOARDING_TOUR_MORPHING_FORMS_TITLE, UIKeys.ONBOARDING_TOUR_MORPHING_FORMS_TEXT),
+         new TourChapter.Step("morphing.edit", UIKeys.ONBOARDING_TOUR_MORPHING_EDIT_TITLE, UIKeys.ONBOARDING_TOUR_MORPHING_EDIT_TEXT),
+         new TourChapter.Step("morphing.demorph", UIKeys.ONBOARDING_TOUR_MORPHING_DEMORPH_TITLE, UIKeys.ONBOARDING_TOUR_MORPHING_DEMORPH_TEXT)
+      )
+   );
+   public static final TourChapter MODEL_BLOCKS = new TourChapter(
+      "model_blocks",
+      0,
+      List.of(
+         new TourChapter.Step("model_blocks.list", UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_LIST_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_LIST_TEXT),
+         new TourChapter.Step("model_blocks.form", UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_FORM_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_FORM_TEXT),
+         new TourChapter.Step("model_blocks.transform", UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_TRANSFORM_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_BLOCKS_TRANSFORM_TEXT)
+      )
+   );
+   public static final TourChapter PARTICLES = new TourChapter(
+      "particles",
+      0,
+      List.of(
+         new TourChapter.Step("particles.preview", UIKeys.ONBOARDING_TOUR_PARTICLES_PREVIEW_TITLE, UIKeys.ONBOARDING_TOUR_PARTICLES_PREVIEW_TEXT),
+         new TourChapter.Step("particles.sections", UIKeys.ONBOARDING_TOUR_PARTICLES_SECTIONS_TITLE, UIKeys.ONBOARDING_TOUR_PARTICLES_SECTIONS_TEXT),
+         new TourChapter.Step("particles.molang", UIKeys.ONBOARDING_TOUR_PARTICLES_MOLANG_TITLE, UIKeys.ONBOARDING_TOUR_PARTICLES_MOLANG_TEXT)
+      )
+   );
+   public static final TourChapter MODEL_EDITOR = new TourChapter(
+      "model_editor",
+      0,
+      List.of(
+         new TourChapter.Step("model_editor.preview", UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_PREVIEW_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_PREVIEW_TEXT),
+         new TourChapter.Step("model_editor.settings", UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_SETTINGS_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_SETTINGS_TEXT),
+         new TourChapter.Step("model_editor.editors", UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_EDITORS_TITLE, UIKeys.ONBOARDING_TOUR_MODEL_EDITOR_EDITORS_TEXT)
+      )
+   );
+   public static final TourChapter TEXTURES = new TourChapter(
+      "textures",
+      0,
+      List.of(
+         new TourChapter.Step("textures.browser", UIKeys.ONBOARDING_TOUR_TEXTURES_BROWSER_TITLE, UIKeys.ONBOARDING_TOUR_TEXTURES_BROWSER_TEXT),
+         new TourChapter.Step("textures.edit", UIKeys.ONBOARDING_TOUR_TEXTURES_EDIT_TITLE, UIKeys.ONBOARDING_TOUR_TEXTURES_EDIT_TEXT),
+         new TourChapter.Step("textures.tabs", UIKeys.ONBOARDING_TOUR_TEXTURES_TABS_TITLE, UIKeys.ONBOARDING_TOUR_TEXTURES_TABS_TEXT)
+      )
+   );
+   public static final TourChapter AUDIO = new TourChapter(
+      "audio",
+      0,
+      List.of(
+         new TourChapter.Step("audio.waveform", UIKeys.ONBOARDING_TOUR_AUDIO_WAVEFORM_TITLE, UIKeys.ONBOARDING_TOUR_AUDIO_WAVEFORM_TEXT),
+         new TourChapter.Step("audio.play", UIKeys.ONBOARDING_TOUR_AUDIO_PLAY_TITLE, UIKeys.ONBOARDING_TOUR_AUDIO_PLAY_TEXT),
+         new TourChapter.Step("audio.save", UIKeys.ONBOARDING_TOUR_AUDIO_SAVE_TITLE, UIKeys.ONBOARDING_TOUR_AUDIO_SAVE_TEXT)
+      )
+   );
+}

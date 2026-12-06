@@ -1,0 +1,37 @@
+package mchorse.bbs_mod.camera.clips.modifiers;
+
+import mchorse.bbs_mod.camera.data.Angle;
+import mchorse.bbs_mod.camera.data.Position;
+import mchorse.bbs_mod.camera.values.ValueAngle;
+import mchorse.bbs_mod.utils.clips.Clip;
+import mchorse.bbs_mod.utils.clips.ClipContext;
+
+public class AngleClip extends ComponentClip {
+   public final ValueAngle angle = new ValueAngle("angle", new Angle(0.0F, 0.0F, 0.0F, 0.0F));
+
+   public AngleClip() {
+      this.add(this.angle);
+   }
+
+   @Override
+   public void applyClip(ClipContext context, Position position) {
+      Angle angle = this.angle.get();
+      position.angle.yaw = this.applyProperty(context.count, 0, position.angle.yaw, angle.yaw);
+      position.angle.pitch = this.applyProperty(context.count, 1, position.angle.pitch, angle.pitch);
+      position.angle.roll = this.applyProperty(context.count, 2, position.angle.roll, angle.roll);
+      position.angle.fov = this.applyProperty(context.count, 3, position.angle.fov, angle.fov);
+   }
+
+   private float applyProperty(int count, int i, float absolute, float relative) {
+      if (this.isActive(i)) {
+         return relative;
+      } else {
+         return count == 0 ? absolute : absolute + relative;
+      }
+   }
+
+   @Override
+   public Clip create() {
+      return new AngleClip();
+   }
+}

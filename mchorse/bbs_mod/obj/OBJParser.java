@@ -1,0 +1,214 @@
+package mchorse.bbs_mod.obj;
+
+import java.io.File;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import mchorse.bbs_mod.resources.Link;
+import mchorse.bbs_mod.utils.IOUtils;
+import org.joml.Vector2f;
+import org.joml.Vector3f;
+
+public class OBJParser {
+   public InputStream objFile;
+   public InputStream mtlFile;
+   public List<Vector3f> vertices = new ArrayList<>();
+   public List<Vector2f> textures = new ArrayList<>();
+   public List<Vector3f> normals = new ArrayList<>();
+   public List<OBJDataMesh> objects = new ArrayList<>();
+   public Map<String, OBJMaterial> materials = new HashMap<>();
+
+   public static String[] dropFirstArgument(String[] input) {
+      return dropFirstArguments(input, 1);
+   }
+
+   public static String[] dropFirstArguments(String[] input, int amount) {
+      String[] astring = new String[input.length - amount];
+      System.arraycopy(input, amount, astring, 0, input.length - amount);
+      return astring;
+   }
+
+   public static String processMaterialName(String name) {
+      return name.replaceAll("[/|\\\\]+", "-");
+   }
+
+   public OBJParser(InputStream objFile, InputStream mtlFile) {
+      this.objFile = objFile;
+      this.mtlFile = mtlFile;
+   }
+
+   public boolean equalData(OBJParser parser) {
+      boolean result = this.vertices.size() == parser.vertices.size();
+      result = result && this.textures.size() == parser.textures.size();
+      result = result && this.normals.size() == parser.normals.size();
+      result = result && this.objects.size() == parser.objects.size();
+
+      label48:
+      for (OBJDataMesh mesh : this.objects) {
+         for (OBJDataMesh dataMesh : parser.objects) {
+            if (mesh.name.equals(dataMesh.name)) {
+               result = result && mesh.groups.size() == dataMesh.groups.size();
+               continue label48;
+            }
+         }
+
+         return false;
+      }
+
+      return result;
+   }
+
+   public void read() throws Exception {
+      this.vertices.clear();
+      this.textures.clear();
+      this.normals.clear();
+      this.objects.clear();
+      this.materials.clear();
+      this.readMTL();
+      this.readOBJ();
+   }
+
+   public void setupTextures(String key, File folder) {
+      for (OBJMaterial material : this.materials.values()) {
+         if (material.useTexture && material.texture == null) {
+            material.texture = Link.assets(key + "/skins/" + material.name + "/default.png");
+            new File(folder, "skins/" + material.name + "/").mkdirs();
+         }
+      }
+   }
+
+   public void readMTL() throws Exception {
+      if (this.mtlFile != null) {
+         List<String> lines = IOUtils.readLines(this.mtlFile);
+         OBJMaterial material = null;
+
+         for (String line : lines) {
+            if (!line.isEmpty()) {
+               String[] tokens = line.split("\\s+");
+               String first = tokens[0];
+               if (first.equals("newmtl")) {
+                  material = new OBJMaterial(processMaterialName(tokens[1]));
+                  this.materials.put(material.name, material);
+               } else if (first.equals("Kd") && tokens.length == 4) {
+                  material.r = Float.parseFloat(tokens[1]);
+                  material.g = Float.parseFloat(tokens[2]);
+                  material.b = Float.parseFloat(tokens[3]);
+               } else if (first.equals("map_Kd")) {
+                  material.useTexture = true;
+               } else if (first.equals("map_Kd_linear")) {
+                  material.linear = true;
+               } else if (first.equals("map_Kd_path")) {
+                  String texture = String.join(" ", dropFirstArgument(tokens));
+                  material.texture = Link.create(texture);
+               }
+            }
+         }
+      }
+   }
+
+   public void readOBJ() throws Exception {
+      List<String> lines = IOUtils.readLines(this.objFile);
+      OBJDataMesh mesh = null;
+      OBJMaterial material = null;
+
+      for (String line : lines) {
+         String[] tokens = line.split("\\s+");
+         String first = tokens[0];
+         if ((first.equals("o") || first.equals("g")) && tokens.length >= 2) {
+            String name = tokens[1];
+            mesh = null;
+
+            for (OBJDataMesh data : this.objects) {
+               if (data.name.equals(name)) {
+                  mesh = data;
+                  break;
+               }
+            }
+
+            if (mesh == null) {
+               mesh = new OBJDataMesh();
+               mesh.name = name;
+               this.objects.add(mesh);
+            }
+         }
+
+         if (first.equals("v")) {
+            this.vertices.add(new Vector3f(Float.parseFloat(tokens[1]), Float.parseFloat(tokens[2]), Float.parseFloat(tokens[3])));
+         } else if (first.equals("vt")) {
+            this.textures.add(new Vector2f(Float.parseFloat(tokens[1]), Float.parseFloat(tokens[2])));
+         } else if (first.equals("vn")) {
+            this.normals.add(new Vector3f(Float.parseFloat(tokens[1]), Float.parseFloat(tokens[2]), Float.parseFloat(tokens[3])));
+         } else if (first.equals("usemtl")) {
+            material = this.materials.get(processMaterialName(tokens[1]));
+         } else if (first.equals("f")) {
+            List<OBJFace> faceList = mesh.groups.computeIfAbsent(material, k -> new ArrayList<>());
+            String[] faces = dropFirstArgument(tokens);
+            if (faces.length == 4) {
+               faceList.add(new OBJFace(new String[]{faces[0], faces[1], faces[2]}));
+               faceList.add(new OBJFace(new String[]{faces[0], faces[2], faces[3]}));
+            } else if (faces.length == 3) {
+               faceList.add(new OBJFace(faces));
+            } else if (faces.length > 4) {
+               int i = 0;
+
+               for (int c = faces.length - 2; i < c; i++) {
+                  faceList.add(new OBJFace(new String[]{faces[0], faces[i + 1], faces[i + 2]}));
+               }
+            }
+         }
+      }
+   }
+
+   public Map<String, MeshesOBJ> compile() {
+      Map<String, MeshesOBJ> meshes = new HashMap<>();
+
+      for (OBJDataMesh obj : this.objects) {
+         MeshesOBJ meshObject = new MeshesOBJ();
+
+         for (Entry<OBJMaterial, List<OBJFace>> group : obj.groups.entrySet()) {
+            List<OBJFace> faces = group.getValue();
+            MeshOBJ mesh = new MeshOBJ(faces.size());
+            int i = 0;
+
+            for (OBJFace face : faces) {
+               for (OBJIndexGroup indexGroup : face.idxGroups) {
+                  this.processFaceVertex(i, indexGroup, mesh);
+                  i++;
+               }
+            }
+
+            mesh.material = group.getKey();
+            meshObject.meshes.add(mesh);
+         }
+
+         meshes.put(obj.name, meshObject);
+      }
+
+      return meshes;
+   }
+
+   private void processFaceVertex(int i, OBJIndexGroup indices, Mesh mesh) {
+      if (indices.idxPos >= 0) {
+         Vector3f vertex = this.vertices.get(indices.idxPos);
+         mesh.posData[i * 3] = vertex.x;
+         mesh.posData[i * 3 + 1] = vertex.y;
+         mesh.posData[i * 3 + 2] = vertex.z;
+      }
+
+      if (indices.idxTextCoord >= 0) {
+         Vector2f coord = this.textures.get(indices.idxTextCoord);
+         mesh.texData[i * 2] = coord.x;
+         mesh.texData[i * 2 + 1] = 1.0F - coord.y;
+      }
+
+      if (indices.idxVecNormal >= 0) {
+         Vector3f normal = this.normals.get(indices.idxVecNormal);
+         mesh.normData[i * 3] = normal.x;
+         mesh.normData[i * 3 + 1] = normal.y;
+         mesh.normData[i * 3 + 2] = normal.z;
+      }
+   }
+}

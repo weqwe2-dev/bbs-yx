@@ -1,0 +1,1600 @@
+package mchorse.bbs_mod.ui.dashboard.textures;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import mchorse.bbs_mod.client.BBSShaders;
+import mchorse.bbs_mod.data.types.MapType;
+import mchorse.bbs_mod.graphics.texture.Texture;
+import mchorse.bbs_mod.graphics.window.ImageClipboard;
+import mchorse.bbs_mod.graphics.window.Window;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.dashboard.textures.data.Document;
+import mchorse.bbs_mod.ui.dashboard.textures.data.TextureAnimation;
+import mchorse.bbs_mod.ui.dashboard.textures.data.TextureLayer;
+import mchorse.bbs_mod.ui.dashboard.textures.undo.LayerStateUndo;
+import mchorse.bbs_mod.ui.dashboard.textures.undo.PixelsUndo;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.utils.UICanvasEditor;
+import mchorse.bbs_mod.ui.utils.Area;
+import mchorse.bbs_mod.ui.utils.UIUtils;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.colors.Color;
+import mchorse.bbs_mod.utils.colors.Colors;
+import mchorse.bbs_mod.utils.interps.Lerps;
+import mchorse.bbs_mod.utils.interps.rasterizers.LineRasterizer;
+import mchorse.bbs_mod.utils.resources.Pixels;
+import mchorse.bbs_mod.utils.undo.IUndo;
+import mchorse.bbs_mod.utils.undo.UndoManager;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_284;
+import net.minecraft.class_5944;
+import org.joml.Vector2d;
+import org.joml.Vector2i;
+
+@Environment(EnvType.CLIENT)
+public class UIPixelsEditor extends UICanvasEditor {
+   private static final double[] BRUSH_SAMPLE_OFFSETS = new double[]{0.25, 0.75};
+   public UIElement toolbar;
+   private int brushSize = 1;
+   protected Document document;
+   private Texture temporary;
+   private Pixels pixels;
+   private int frameX;
+   private int frameY;
+   private int frame;
+   private boolean onionSkin;
+   private Consumer<Integer> frameStepper = this::stepFrame;
+   private boolean editing;
+   private Color drawColor;
+   private boolean blendStroke;
+   private final Color blendedStrokeColor = new Color();
+   private final Color weightedStrokeColor = new Color();
+   private final Map<Integer, Float> strokeStrengths = new HashMap<>();
+   private Vector2i lastPixel;
+   private boolean hasSelection;
+   private List<UIPixelsEditor.SelectionRect> selections = new ArrayList<>();
+   private UIPixelsEditor.SelectionRect currentSelection;
+   private boolean currentSelectionSubtract;
+   protected UndoManager<Document> undoManager;
+   private PixelsUndo pixelsUndo;
+   private Runnable layersChangedCallback = () -> {
+   };
+   private MapType moveUndoBefore;
+   private Supplier<Float> backgroundSupplier = () -> 0.7F;
+   private Supplier<Color> colorSupplier = Color::white;
+   private Consumer<Color> pickColorConsumer = c -> {
+   };
+   private Supplier<TexturePaintTool> toolSupplier = () -> TexturePaintTool.BRUSH;
+   private Supplier<TextureStrokeShape> strokeShapeSupplier = () -> TextureStrokeShape.SQUARE;
+   private Supplier<Boolean> strokeBuildUpSupplier = () -> false;
+   private Supplier<Boolean> alphaLockSupplier = () -> false;
+   private Supplier<Float> brushSoftnessSupplier = () -> 0.0F;
+   private Supplier<Float> eraserOpacitySupplier = () -> 1.0F;
+   private Consumer<Boolean> secondaryEraserToggle = engage -> {
+   };
+   private boolean secondaryEraser;
+   private int moveStartOffsetX;
+   private int moveStartOffsetY;
+   private static final float ONION_ALPHA = 0.35F;
+   private Texture temporaryFlat;
+   private Texture selectionMaskTexture;
+   private Pixels selectionMaskPixels;
+   private boolean selectionMaskDirty = true;
+
+   public UIPixelsEditor() {
+      this.toolbar = new UIElement();
+      this.toolbar.relative(this).w(1.0F).h(30).row(0).resize().padding(5);
+      this.add(this.toolbar);
+      IKey category = UIKeys.TEXTURES_KEYS_CATEGORY;
+      Supplier<Boolean> texture = () -> this.pixels != null;
+      Supplier<Boolean> editing = () -> this.editing;
+      this.keys().register(Keys.COPY, this::copyImage).label(UIKeys.TEXTURES_COPY_IMAGE).inside().active(texture).category(category);
+      this.keys().register(Keys.PIXEL_COPY_HEX, this::copyPixel).label(UIKeys.TEXTURES_VIEWER_CONTEXT_COPY_HEX).inside().active(texture).category(category);
+      this.keys().register(Keys.CUT, this::cut).label(UIKeys.GENERAL_CUT).inside().active(editing).category(category);
+      this.keys().register(Keys.PASTE, this::pasteImage).label(UIKeys.TEXTURES_PASTE_IMAGE).inside().active(editing).category(category);
+      this.keys().register(Keys.UNDO, this::undo).inside().active(editing).category(category);
+      this.keys().register(Keys.REDO, this::redo).inside().active(editing).category(category);
+      this.keys().register(Keys.PIXEL_DESELECT, this::clearSelection).inside().active(editing).category(category);
+      this.keys().register(Keys.PIXEL_CLEAR, () -> this.applyMacroToWindow(PixelMacro.CLEAR)).inside().active(editing).category(category);
+      this.keys().register(Keys.PIXEL_FLIP_H, () -> this.applyMacroToWindow(PixelMacro.FLIP_HORIZONTAL)).inside().active(editing).category(category);
+      this.keys().register(Keys.PIXEL_FLIP_V, () -> this.applyMacroToWindow(PixelMacro.FLIP_VERTICAL)).inside().active(editing).category(category);
+      this.setEditing(false);
+   }
+
+   public void applyMacroToWindow(PixelMacro macro) {
+      this.applyMacro(macro, Collections.singletonList(new int[]{this.frameX, this.frameY, this.w, this.h}), true);
+   }
+
+   public void applyMacro(PixelMacro macro, List<int[]> rects, boolean withinSelection) {
+      TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+      if (this.editing && this.undoManager != null && layer != null && layer.pixels != null && !rects.isEmpty()) {
+         PixelsUndo undo = new PixelsUndo();
+         boolean selection = withinSelection && this.hasSelection();
+         undo.layerIndex = this.document.activeLayerIndex;
+
+         for (int[] rect : rects) {
+            int x1 = rect[0];
+            int y1 = rect[1];
+            int x2 = rect[0] + rect[2];
+            int y2 = rect[1] + rect[3];
+            if (selection) {
+               int[] bounds = this.selectionBounds(x1, y1, x2, y2);
+               if (bounds == null) {
+                  continue;
+               }
+
+               x1 = bounds[0];
+               y1 = bounds[1];
+               x2 = bounds[2];
+               y2 = bounds[3];
+            }
+
+            this.applyMacro(undo, macro, layer, x1, y1, x2, y2, selection);
+         }
+
+         if (!undo.pixels.isEmpty()) {
+            this.undoManager.pushUndo(undo);
+            this.updateTexture();
+            this.wasChanged();
+         }
+      }
+   }
+
+   private int[] selectionBounds(int x1, int y1, int x2, int y2) {
+      int bx1 = Integer.MAX_VALUE;
+      int by1 = Integer.MAX_VALUE;
+      int bx2 = Integer.MIN_VALUE;
+      int by2 = Integer.MIN_VALUE;
+
+      for (UIPixelsEditor.SelectionRect rect : this.selections) {
+         int rx1 = Math.max(x1, Math.min(rect.x1, rect.x2));
+         int ry1 = Math.max(y1, Math.min(rect.y1, rect.y2));
+         int rx2 = Math.min(x2, Math.max(rect.x1, rect.x2) + 1);
+         int ry2 = Math.min(y2, Math.max(rect.y1, rect.y2) + 1);
+         if (rx2 > rx1 && ry2 > ry1) {
+            bx1 = Math.min(bx1, rx1);
+            by1 = Math.min(by1, ry1);
+            bx2 = Math.max(bx2, rx2);
+            by2 = Math.max(by2, ry2);
+         }
+      }
+
+      return bx2 > bx1 && by2 > by1 ? new int[]{bx1, by1, bx2, by2} : null;
+   }
+
+   private void applyMacro(PixelsUndo undo, PixelMacro macro, TextureLayer layer, int x1, int y1, int x2, int y2, boolean selection) {
+      Pixels pixels = layer.pixels;
+      int ox = layer.offsetX;
+      int oy = layer.offsetY;
+      if (macro == PixelMacro.CLEAR) {
+         Color transparent = new Color(0.0F, 0.0F, 0.0F, 0.0F);
+
+         for (int x = x1; x < x2; x++) {
+            for (int y = y1; y < y2; y++) {
+               if (!selection || this.isInsideSelection(x, y)) {
+                  undo.setColor(pixels, x - ox, y - oy, transparent);
+               }
+            }
+         }
+      } else {
+         int w = x2 - x1;
+         int h = y2 - y1;
+         int[] before = new int[w * h];
+         boolean horizontal = macro == PixelMacro.FLIP_HORIZONTAL;
+         Color color = new Color();
+
+         for (int x = 0; x < w; x++) {
+            for (int yx = 0; yx < h; yx++) {
+               int lx = x1 + x - ox;
+               int ly = y1 + yx - oy;
+               if (lx >= 0 && ly >= 0 && lx < pixels.width && ly < pixels.height) {
+                  before[x + yx * w] = pixels.getColor(lx, ly).getARGBColor();
+               }
+            }
+         }
+
+         for (int x = 0; x < w; x++) {
+            for (int yxx = 0; yxx < h; yxx++) {
+               if (!selection || this.isInsideSelection(x1 + x, y1 + yxx)) {
+                  int sx = horizontal ? w - 1 - x : x;
+                  int sy = horizontal ? yxx : h - 1 - yxx;
+                  color.set(before[sx + sy * w], true);
+                  undo.setColor(pixels, x1 + x - ox, y1 + yxx - oy, color);
+               }
+            }
+         }
+      }
+   }
+
+   public void clearSelection() {
+      if (this.hasSelection) {
+         this.hasSelection = false;
+         this.selections.clear();
+         this.currentSelection = null;
+         this.invalidateSelectionMask();
+      }
+   }
+
+   public boolean hasSelection() {
+      return this.hasSelection && !this.selections.isEmpty();
+   }
+
+   public void createLayerFromSelection() {
+      TextureLayer source = this.document == null ? null : this.document.getActiveLayer();
+      if (source != null && this.hasSelection()) {
+         this.recordLayerChange(
+            null,
+            () -> {
+               int ox = source.offsetX;
+               int oy = source.offsetY;
+               int w = this.document.width;
+               int h = this.document.height;
+               Pixels lifted = Pixels.fromSize(w, h);
+               Color transparent = new Color(0.0F, 0.0F, 0.0F, 0.0F);
+
+               for (int dx = 0; dx < w; dx++) {
+                  for (int dy = 0; dy < h; dy++) {
+                     if (this.isInsideSelection(dx, dy)) {
+                        int lx = dx - ox;
+                        int ly = dy - oy;
+                        if (lx >= 0 && ly >= 0 && lx < source.pixels.width && ly < source.pixels.height) {
+                           Color color = source.pixels.getColor(lx, ly);
+                           if (color != null) {
+                              lifted.setColor(dx, dy, color);
+                              source.pixels.setColor(lx, ly, transparent);
+                           }
+                        }
+                     }
+                  }
+               }
+
+               source.updateTexture();
+               int index = this.document.activeLayerIndex + 1;
+               this.document
+                  .layers
+                  .add(index, new TextureLayer(UIKeys.TEXTURES_LAYERS_DEFAULT_NAME.format(String.valueOf(this.document.layers.size() + 1)).get(), lifted));
+               this.setActiveLayer(index);
+               this.clearSelection();
+            }
+         );
+      }
+   }
+
+   public boolean isInsideSelection(int x, int y) {
+      if (this.hasSelection && !this.selections.isEmpty()) {
+         for (UIPixelsEditor.SelectionRect rect : this.selections) {
+            if (rect.isInside(x, y)) {
+               return true;
+            }
+         }
+
+         return false;
+      } else {
+         return true;
+      }
+   }
+
+   public UIPixelsEditor colorSupplier(Supplier<Color> supplier) {
+      this.colorSupplier = supplier;
+      return this;
+   }
+
+   protected Color getActiveDrawColor() {
+      return this.colorSupplier.get();
+   }
+
+   public UIPixelsEditor backgroundSupplier(Supplier<Float> supplier) {
+      this.backgroundSupplier = supplier;
+      return this;
+   }
+
+   public void selectLayerBounds() {
+      if (this.pixels != null) {
+         int ox = this.getActiveOffsetX();
+         int oy = this.getActiveOffsetY();
+         boolean[][] mask = this.createSelectionMask();
+         boolean any = false;
+
+         for (int x = 0; x < this.pixels.width; x++) {
+            for (int y = 0; y < this.pixels.height; y++) {
+               Color color = this.pixels.getColor(x, y);
+               if (color != null && color.a > 0.0F) {
+                  int dx = x + ox;
+                  int dy = y + oy;
+                  if (dx >= 0 && dy >= 0 && dx < this.docW() && dy < this.docH()) {
+                     mask[dx][dy] = true;
+                     any = true;
+                  }
+               }
+            }
+         }
+
+         if (any) {
+            this.selections = this.buildSelectionsFromMask(mask);
+            this.hasSelection = !this.selections.isEmpty();
+            this.currentSelectionSubtract = false;
+            this.invalidateSelectionMask();
+         } else {
+            this.clearSelection();
+         }
+      }
+   }
+
+   public UIPixelsEditor pickColorConsumer(Consumer<Color> consumer) {
+      this.pickColorConsumer = consumer != null ? consumer : c -> {
+      };
+      return this;
+   }
+
+   public Document getDocument() {
+      return this.document;
+   }
+
+   public Color getMergedColor(int x, int y) {
+      return this.document == null ? null : this.document.getColorAt(x, y);
+   }
+
+   public void setActiveLayer(int index) {
+      if (this.document != null && index >= 0 && index < this.document.layers.size()) {
+         this.document.activeLayerIndex = index;
+         this.pixels = this.document.layers.get(index).pixels;
+         this.temporary = this.document.layers.get(index).texture;
+      }
+   }
+
+   public Texture getTemporaryTexture() {
+      if (this.document != null && !this.document.layers.isEmpty()) {
+         Pixels flat = this.flattenLayers();
+         if (flat != null) {
+            if (flat.height > TextureLayer.maxBandHeight()) {
+               flat.delete();
+               return this.temporary;
+            } else {
+               if (this.temporaryFlat == null) {
+                  this.temporaryFlat = new Texture();
+                  this.temporaryFlat.setFilter(9728);
+               }
+
+               this.temporaryFlat.bind();
+               this.temporaryFlat.updateTexture(flat);
+               flat.delete();
+               return this.temporaryFlat;
+            }
+         } else {
+            return this.temporary;
+         }
+      } else {
+         return this.temporary;
+      }
+   }
+
+   public Pixels getPixels() {
+      return this.pixels;
+   }
+
+   protected int docW() {
+      return this.document != null ? this.document.width : this.w;
+   }
+
+   protected int docH() {
+      return this.document != null ? this.document.height : this.h;
+   }
+
+   public int getFrameX() {
+      return this.frameX;
+   }
+
+   public int getFrameY() {
+      return this.frameY;
+   }
+
+   public int getFrame() {
+      return this.frame;
+   }
+
+   public void setFrame(int position) {
+      int count = this.document != null && this.document.animation != null ? this.document.animation.frames.size() : 0;
+      this.frame = count == 0 ? 0 : (position % count + count) % count;
+      this.updateWindow(false);
+   }
+
+   public void stepFrame(int delta) {
+      this.setFrame(this.frame + delta);
+   }
+
+   public UIPixelsEditor frameStepper(Consumer<Integer> stepper) {
+      this.frameStepper = stepper != null ? stepper : this::stepFrame;
+      return this;
+   }
+
+   public void setOnionSkin(boolean onionSkin) {
+      this.onionSkin = onionSkin;
+   }
+
+   protected void updateWindow(boolean refit) {
+      if (this.document != null) {
+         int w = this.document.frameWidth();
+         int h = this.document.frameHeight();
+         int y = 0;
+         if (this.document.animation != null && !this.document.animation.frames.isEmpty()) {
+            List<TextureAnimation.Frame> frames = this.document.animation.frames;
+            this.frame = MathUtils.clamp(this.frame, 0, frames.size() - 1);
+            y = frames.get(this.frame).index * h;
+         } else {
+            this.frame = 0;
+         }
+
+         this.shiftSelection(-this.frameX, y - this.frameY);
+         this.frameX = 0;
+         this.frameY = y;
+         if (refit || w != this.w || h != this.h) {
+            super.setSize(w, h);
+         }
+      }
+   }
+
+   private void shiftSelection(int dx, int dy) {
+      if ((dx != 0 || dy != 0) && (this.hasSelection() || this.currentSelection != null)) {
+         for (UIPixelsEditor.SelectionRect rect : this.selections) {
+            rect.x1 += dx;
+            rect.x2 += dx;
+            rect.y1 += dy;
+            rect.y2 += dy;
+         }
+
+         if (this.currentSelection != null) {
+            this.currentSelection.x1 += dx;
+            this.currentSelection.x2 += dx;
+            this.currentSelection.y1 += dy;
+            this.currentSelection.y2 += dy;
+         }
+
+         this.invalidateSelectionMask();
+      }
+   }
+
+   @Override
+   public boolean subMouseScrolled(UIContext context) {
+      if (Window.isCtrlPressed() && context.mouseWheel != 0.0 && this.area.isInside(context) && this.document != null && this.document.animation != null) {
+         this.frameStepper.accept(context.mouseWheel > 0.0 ? -1 : 1);
+         return true;
+      } else {
+         return super.subMouseScrolled(context);
+      }
+   }
+
+   @Override
+   public Vector2i getHoverPixel(int x, int y) {
+      Vector2i pixel = super.getHoverPixel(x, y);
+      pixel.x = pixel.x + this.frameX;
+      pixel.y = pixel.y + this.frameY;
+      return pixel;
+   }
+
+   public UIPixelsEditor setBrushSize(int size) {
+      this.brushSize = MathUtils.clamp(size, 1, 1024);
+      return this;
+   }
+
+   public UIPixelsEditor toolSupplier(Supplier<TexturePaintTool> supplier) {
+      this.toolSupplier = supplier != null ? supplier : () -> TexturePaintTool.BRUSH;
+      return this;
+   }
+
+   public UIPixelsEditor strokeShapeSupplier(Supplier<TextureStrokeShape> supplier) {
+      this.strokeShapeSupplier = supplier != null ? supplier : () -> TextureStrokeShape.SQUARE;
+      return this;
+   }
+
+   public UIPixelsEditor strokeBuildUpSupplier(Supplier<Boolean> supplier) {
+      this.strokeBuildUpSupplier = supplier != null ? supplier : () -> false;
+      return this;
+   }
+
+   public UIPixelsEditor alphaLockSupplier(Supplier<Boolean> supplier) {
+      this.alphaLockSupplier = supplier != null ? supplier : () -> false;
+      return this;
+   }
+
+   public UIPixelsEditor brushSoftnessSupplier(Supplier<Float> supplier) {
+      this.brushSoftnessSupplier = supplier != null ? supplier : () -> 0.0F;
+      return this;
+   }
+
+   public UIPixelsEditor eraserOpacitySupplier(Supplier<Float> supplier) {
+      this.eraserOpacitySupplier = supplier != null ? supplier : () -> 1.0F;
+      return this;
+   }
+
+   public UIPixelsEditor secondaryEraserToggle(Consumer<Boolean> consumer) {
+      this.secondaryEraserToggle = consumer != null ? consumer : engage -> {
+      };
+      return this;
+   }
+
+   protected TexturePaintTool getActivePaintTool() {
+      TexturePaintTool tool = this.toolSupplier.get();
+      return tool == null ? TexturePaintTool.BRUSH : tool;
+   }
+
+   protected TextureStrokeShape getActiveStrokeShape() {
+      TextureStrokeShape shape = this.strokeShapeSupplier.get();
+      return shape == null ? TextureStrokeShape.SQUARE : shape;
+   }
+
+   protected boolean isStrokeBuildUpEnabled() {
+      return Boolean.TRUE.equals(this.strokeBuildUpSupplier.get());
+   }
+
+   protected boolean isAlphaLockEnabled() {
+      return Boolean.TRUE.equals(this.alphaLockSupplier.get());
+   }
+
+   protected float getBrushSoftness() {
+      return MathUtils.clamp(this.brushSoftnessSupplier.get(), 0.0F, 1.0F);
+   }
+
+   protected void onFillAt(Vector2i pixel) {
+   }
+
+   private boolean isStrokePaintTool() {
+      TexturePaintTool t = this.getActivePaintTool();
+      return t == TexturePaintTool.BRUSH || t == TexturePaintTool.ERASER;
+   }
+
+   protected int getActiveOffsetX() {
+      TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+      return layer == null ? 0 : layer.offsetX;
+   }
+
+   protected int getActiveOffsetY() {
+      TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+      return layer == null ? 0 : layer.offsetY;
+   }
+
+   private void paint(int x, int y) {
+      int left = (this.brushSize - 1) / 2;
+      int right = this.brushSize / 2;
+      TextureStrokeShape shape = this.getActiveStrokeShape();
+
+      for (int dx = -left; dx <= right; dx++) {
+         for (int dy = -left; dy <= right; dy++) {
+            float strength = this.getBrushStrength(dx, dy, left, shape);
+            if (strength > 0.0F) {
+               this.paintPixel(x + dx, y + dy, strength);
+            }
+         }
+      }
+   }
+
+   private void paintPixel(int x, int y, float strength) {
+      if (!(strength <= 0.0F)) {
+         if (this.isInsideSelection(x, y)) {
+            int lx = x - this.getActiveOffsetX();
+            int ly = y - this.getActiveOffsetY();
+            if (lx >= 0 && ly >= 0 && lx < this.pixels.width && ly < this.pixels.height) {
+               if (!this.isStrokeBuildUpEnabled()) {
+                  int index = this.pixels.toIndex(lx, ly);
+                  float previousStrength = this.strokeStrengths.getOrDefault(index, 0.0F);
+                  if (strength <= previousStrength) {
+                     return;
+                  }
+
+                  this.strokeStrengths.put(index, strength);
+               }
+
+               Color color = this.drawColor;
+               if (this.isStrokePaintTool() && this.getActivePaintTool() == TexturePaintTool.ERASER) {
+                  float opacity = this.eraserOpacitySupplier.get() * strength;
+                  if (opacity < 1.0F) {
+                     Color destination;
+                     if (this.isStrokeBuildUpEnabled()) {
+                        destination = this.pixels.getColor(lx, ly);
+                     } else {
+                        destination = this.pixelsUndo.getOriginalColor(this.pixels, lx, ly);
+                        if (destination == null) {
+                           destination = this.pixels.getColor(lx, ly);
+                        }
+                     }
+
+                     if (destination != null) {
+                        color = destination.copy();
+                        color.a *= 1.0F - opacity;
+                     }
+                  }
+               } else if (this.blendStroke) {
+                  Color source = this.getWeightedStrokeColor(this.drawColor, strength);
+                  Color destinationx;
+                  if (this.isStrokeBuildUpEnabled()) {
+                     destinationx = this.pixels.getColor(lx, ly);
+                  } else {
+                     destinationx = this.pixelsUndo.getOriginalColor(this.pixels, lx, ly);
+                     if (destinationx == null) {
+                        destinationx = this.pixels.getColor(lx, ly);
+                     }
+                  }
+
+                  color = this.blendColorOver(destinationx, source);
+               }
+
+               if (this.isAlphaLockEnabled()) {
+                  Color destinationx;
+                  if (this.isStrokeBuildUpEnabled()) {
+                     destinationx = this.pixels.getColor(lx, ly);
+                  } else {
+                     destinationx = this.pixelsUndo.getOriginalColor(this.pixels, lx, ly);
+                     if (destinationx == null) {
+                        destinationx = this.pixels.getColor(lx, ly);
+                     }
+                  }
+
+                  if (destinationx == null || destinationx.a <= 0.0F) {
+                     return;
+                  }
+
+                  if (color == this.drawColor || color == this.blendedStrokeColor) {
+                     color = color.copy();
+                  }
+
+                  color.a = destinationx.a;
+               }
+
+               this.pixelsUndo.setColor(this.pixels, lx, ly, color);
+            }
+         }
+      }
+   }
+
+   private Color getWeightedStrokeColor(Color source, float strength) {
+      this.weightedStrokeColor.copy(source);
+      this.weightedStrokeColor.a = this.weightedStrokeColor.a * MathUtils.clamp(strength, 0.0F, 1.0F);
+      return this.weightedStrokeColor;
+   }
+
+   private Color blendColorOver(Color destination, Color source) {
+      float outA = source.a + destination.a * (1.0F - source.a);
+      if (outA <= 0.0F) {
+         this.blendedStrokeColor.set(0.0F, 0.0F, 0.0F, 0.0F);
+         return this.blendedStrokeColor;
+      } else {
+         float outR = (source.r * source.a + destination.r * destination.a * (1.0F - source.a)) / outA;
+         float outG = (source.g * source.a + destination.g * destination.a * (1.0F - source.a)) / outA;
+         float outB = (source.b * source.a + destination.b * destination.a * (1.0F - source.a)) / outA;
+         this.blendedStrokeColor.set(outR, outG, outB, outA);
+         return this.blendedStrokeColor;
+      }
+   }
+
+   private boolean isCircleMaskCell(int dx, int dy, int left) {
+      int size = this.brushSize;
+      double center = (double)(size - 1) / 2.0;
+      double radius = (double)size / 2.0;
+      double x = (double)(dx + left) - center;
+      double y = (double)(dy + left) - center;
+      return x * x + y * y <= radius * radius;
+   }
+
+   private float getBrushStrength(int dx, int dy, int left, TextureStrokeShape shape) {
+      int size = this.brushSize;
+      double center = (double)(size - 1) / 2.0;
+      double radius = (double)size / 2.0;
+      float softness = this.getBrushSoftness();
+      if (softness <= 0.0F) {
+         return shape == TextureStrokeShape.CIRCLE && !this.isCircleMaskCell(dx, dy, left) ? 0.0F : 1.0F;
+      } else if (shape != TextureStrokeShape.CIRCLE) {
+         double x = (double)(dx + left) - center;
+         double y = (double)(dy + left) - center;
+         return (float)this.sampleBrushStrength(x, y, radius, softness, shape);
+      } else {
+         double strength = 0.0;
+
+         for (double sampleY : BRUSH_SAMPLE_OFFSETS) {
+            for (double sampleX : BRUSH_SAMPLE_OFFSETS) {
+               double x = (double)(dx + left) - center + sampleX - 0.5;
+               double y = (double)(dy + left) - center + sampleY - 0.5;
+               strength += this.sampleBrushStrength(x, y, radius, softness, shape);
+            }
+         }
+
+         return (float)(strength / (double)(BRUSH_SAMPLE_OFFSETS.length * BRUSH_SAMPLE_OFFSETS.length));
+      }
+   }
+
+   private double sampleBrushStrength(double x, double y, double radius, float softness, TextureStrokeShape shape) {
+      double distance = shape == TextureStrokeShape.CIRCLE ? Math.sqrt(x * x + y * y) : Math.max(Math.abs(x), Math.abs(y));
+      if (distance >= radius) {
+         return 0.0;
+      } else {
+         double innerRadius = Math.max(0.0, radius * (1.0 - (double)softness));
+         if (distance <= innerRadius) {
+            return 1.0;
+         } else {
+            double fade = Math.max(radius - innerRadius, 1.0E-4);
+            double t = MathUtils.clamp((distance - innerRadius) / fade, 0.0, 1.0);
+            return this.normalizedGaussianFalloff(t);
+         }
+      }
+   }
+
+   private double normalizedGaussianFalloff(double value) {
+      double t = MathUtils.clamp(value, 0.0, 1.0);
+      double sigma = 0.42;
+      double edge = Math.exp(-1.0 / (2.0 * sigma * sigma));
+      double current = Math.exp(-(t * t) / (2.0 * sigma * sigma));
+      return MathUtils.clamp((current - edge) / (1.0 - edge), 0.0, 1.0);
+   }
+
+   private void renderStrokePreview(UIContext context, int pixelX, int pixelY) {
+      int left = (this.brushSize - 1) / 2;
+      int right = this.brushSize / 2;
+      if (this.getActiveStrokeShape() == TextureStrokeShape.SQUARE) {
+         context.batcher
+            .outline(
+               (float)((int)Math.round(this.scaleX.to((double)(pixelX - left)))),
+               (float)((int)Math.round(this.scaleY.to((double)(pixelY - left)))),
+               (float)((int)Math.round(this.scaleX.to((double)(pixelX + right + 1)))),
+               (float)((int)Math.round(this.scaleY.to((double)(pixelY + right + 1)))),
+               -2013265920
+            );
+      } else {
+         double minX = this.scaleX.to((double)(pixelX - left));
+         double minY = this.scaleY.to((double)(pixelY - left));
+         double maxX = this.scaleX.to((double)(pixelX + right + 1));
+         double maxY = this.scaleY.to((double)(pixelY + right + 1));
+         this.renderSmoothCirclePreview(context, minX, minY, maxX, maxY);
+      }
+   }
+
+   private void renderSmoothCirclePreview(UIContext context, double minX, double minY, double maxX, double maxY) {
+      double cx = (minX + maxX) / 2.0;
+      double cy = (minY + maxY) / 2.0;
+      double rx = Math.abs(maxX - minX) / 2.0;
+      double ry = Math.abs(maxY - minY) / 2.0;
+      int segments = MathUtils.clamp((int)Math.ceil(Math.max(rx, ry) * 6.0), 24, 256);
+      int px = (int)Math.round(cx + rx);
+      int py = (int)Math.round(cy);
+
+      for (int i = 1; i <= segments; i++) {
+         double angle = (Math.PI * 2) * (double)i / (double)segments;
+         int x = (int)Math.round(cx + Math.cos(angle) * rx);
+         int y = (int)Math.round(cy + Math.sin(angle) * ry);
+         this.renderPixelLine(context, px, py, x, y);
+         px = x;
+         py = y;
+      }
+   }
+
+   private void renderPixelLine(UIContext context, int x0, int y0, int x1, int y1) {
+      int dx = x1 - x0;
+      int dy = y1 - y0;
+      int steps = Math.max(Math.abs(dx), Math.abs(dy));
+      if (steps <= 0) {
+         context.batcher.box((float)x0, (float)y0, (float)(x0 + 1), (float)(y0 + 1), -2013265920);
+      } else {
+         for (int i = 0; i <= steps; i++) {
+            int x = (int)Math.round((double)x0 + (double)dx * ((double)i / (double)steps));
+            int y = (int)Math.round((double)y0 + (double)dy * ((double)i / (double)steps));
+            context.batcher.box((float)x, (float)y, (float)(x + 1), (float)(y + 1), -2013265920);
+         }
+      }
+   }
+
+   private boolean[][] createSelectionMask() {
+      return new boolean[this.docW()][this.docH()];
+   }
+
+   private void fillSelectionMask(boolean[][] mask, UIPixelsEditor.SelectionRect rect, boolean selected) {
+      if (rect != null) {
+         int minX = Math.max(0, Math.min(rect.x1, rect.x2));
+         int maxX = Math.min(this.docW() - 1, Math.max(rect.x1, rect.x2));
+         int minY = Math.max(0, Math.min(rect.y1, rect.y2));
+         int maxY = Math.min(this.docH() - 1, Math.max(rect.y1, rect.y2));
+
+         for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+               mask[x][y] = selected;
+            }
+         }
+      }
+   }
+
+   private boolean[][] buildSelectionMask() {
+      boolean[][] mask = this.createSelectionMask();
+
+      for (UIPixelsEditor.SelectionRect rect : this.selections) {
+         this.fillSelectionMask(mask, rect, true);
+      }
+
+      return mask;
+   }
+
+   private List<UIPixelsEditor.SelectionRect> buildSelectionsFromMask(boolean[][] mask) {
+      List<UIPixelsEditor.SelectionRect> result = new ArrayList<>();
+      List<UIPixelsEditor.SelectionRect> active = new ArrayList<>();
+      int w = this.docW();
+      int h = this.docH();
+
+      for (int y = 0; y < h; y++) {
+         List<UIPixelsEditor.SelectionRect> next = new ArrayList<>();
+         List<int[]> spans = new ArrayList<>();
+
+         for (int x = 0; x < w; x++) {
+            if (mask[x][y]) {
+               int start = x;
+
+               while (x + 1 < w && mask[x + 1][y]) {
+                  x++;
+               }
+
+               spans.add(new int[]{start, x});
+            }
+         }
+
+         boolean[] used = new boolean[spans.size()];
+
+         for (UIPixelsEditor.SelectionRect rect : active) {
+            int match = -1;
+
+            for (int i = 0; i < spans.size(); i++) {
+               int[] span = spans.get(i);
+               if (!used[i] && rect.x1 == span[0] && rect.x2 == span[1]) {
+                  match = i;
+                  break;
+               }
+            }
+
+            if (match >= 0) {
+               rect.y2 = y;
+               next.add(rect);
+               used[match] = true;
+            } else {
+               result.add(rect);
+            }
+         }
+
+         for (int ix = 0; ix < spans.size(); ix++) {
+            if (!used[ix]) {
+               int[] span = spans.get(ix);
+               next.add(new UIPixelsEditor.SelectionRect(span[0], y, span[1], y));
+            }
+         }
+
+         active = next;
+      }
+
+      result.addAll(active);
+      return result;
+   }
+
+   private void applyCurrentSelection() {
+      if (this.currentSelection != null) {
+         boolean[][] mask = this.buildSelectionMask();
+         this.fillSelectionMask(mask, this.currentSelection, !this.currentSelectionSubtract);
+         this.selections = this.buildSelectionsFromMask(mask);
+         this.hasSelection = !this.selections.isEmpty();
+         this.currentSelection = null;
+         this.currentSelectionSubtract = false;
+         this.invalidateSelectionMask();
+      }
+   }
+
+   private void invalidateSelectionMask() {
+      this.selectionMaskDirty = true;
+   }
+
+   private void updateSelectionMaskTexture() {
+      boolean[][] mask = this.buildSelectionMask();
+      this.fillSelectionMask(mask, this.currentSelection, !this.currentSelectionSubtract);
+      int w = this.docW();
+      int h = this.docH();
+      if (this.selectionMaskPixels == null || this.selectionMaskPixels.width != w || this.selectionMaskPixels.height != h) {
+         if (this.selectionMaskPixels != null) {
+            this.selectionMaskPixels.delete();
+         }
+
+         this.selectionMaskPixels = Pixels.fromSize(w, h);
+      }
+
+      Color color = new Color();
+
+      for (int x = 0; x < w; x++) {
+         for (int y = 0; y < h; y++) {
+            float value = mask[x][y] ? 1.0F : 0.0F;
+            color.set(value, value, value, value);
+            this.selectionMaskPixels.setColor(x, y, color);
+         }
+      }
+
+      if (this.selectionMaskTexture == null) {
+         this.selectionMaskTexture = new Texture();
+         this.selectionMaskTexture.bind();
+         this.selectionMaskTexture.setFilter(9728);
+         this.selectionMaskTexture.setWrap(33071);
+      }
+
+      this.selectionMaskPixels.rewindBuffer();
+      this.selectionMaskTexture.bind();
+      this.selectionMaskTexture.updateTexture(this.selectionMaskPixels);
+   }
+
+   private void renderSelection(UIContext context) {
+      if (this.selectionMaskDirty || this.currentSelection != null) {
+         this.updateSelectionMaskTexture();
+         this.selectionMaskDirty = false;
+      }
+
+      class_5944 shader = BBSShaders.getSelectionProgram();
+      if (shader != null && this.selectionMaskTexture != null) {
+         int x = -this.w / 2;
+         int y = -this.h / 2;
+         Area area = this.calculate(x, y, x + this.w, y + this.h);
+         int ax = area.x;
+         int ay = area.y;
+         int aw = area.w;
+         int ah = area.h;
+         class_284 phase = shader.method_34582("Phase");
+         if (phase != null) {
+            phase.method_1251((float)(System.currentTimeMillis() / 150L % 2L));
+         }
+
+         class_284 scale = shader.method_34582("Scale");
+         if (scale != null) {
+            scale.method_1251((float)aw / (float)this.w);
+         }
+
+         context.batcher
+            .texturedBox(
+               () -> shader,
+               this.selectionMaskTexture.id,
+               -1,
+               (float)ax,
+               (float)ay,
+               (float)aw,
+               (float)ah,
+               (float)this.frameX,
+               (float)this.frameY,
+               (float)(this.frameX + this.w),
+               (float)(this.frameY + this.h),
+               this.selectionMaskTexture.width,
+               this.selectionMaskTexture.height
+            );
+      }
+   }
+
+   protected void wasChanged() {
+      if (this.document != null) {
+         this.document.revision++;
+      }
+   }
+
+   public boolean isEditing() {
+      return this.editing;
+   }
+
+   public void toggleEditor() {
+      this.setEditing(!this.editing);
+   }
+
+   public void setEditing(boolean editing) {
+      this.editing = editing;
+      this.toolbar.setVisible(editing);
+      if (editing) {
+         this.undoManager = new UndoManager<>();
+         this.undoManager.setCallback(this::handleUndo);
+      } else {
+         this.undoManager = null;
+      }
+
+      this.pixelsUndo = null;
+   }
+
+   private void handleUndo(IUndo<Document> undo, boolean redo) {
+      if (this.document != null) {
+         if (this.document.layers.isEmpty()) {
+            this.pixels = null;
+            this.temporary = null;
+         } else {
+            this.setActiveLayer(MathUtils.clamp(this.document.activeLayerIndex, 0, this.document.layers.size() - 1));
+         }
+
+         for (TextureLayer layer : this.document.layers) {
+            layer.updateTexture();
+         }
+
+         this.updateWindow(false);
+         this.wasChanged();
+         this.layersChangedCallback.run();
+      }
+   }
+
+   public UIPixelsEditor layersChangedCallback(Runnable callback) {
+      this.layersChangedCallback = callback != null ? callback : () -> {
+      };
+      return this;
+   }
+
+   public void recordLayerChange(String mergeTag, Runnable mutation) {
+      if (this.undoManager != null && this.document != null) {
+         MapType before = this.document.snapshot();
+         mutation.run();
+         this.undoManager.pushUndo(new LayerStateUndo(before, this.document.snapshot(), mergeTag));
+      } else {
+         mutation.run();
+      }
+   }
+
+   private boolean copyImage() {
+      TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+      Pixels source = layer != null ? layer.pixels : this.pixels;
+      if (source == null) {
+         return false;
+      } else {
+         Pixels copy;
+         int originX;
+         int originY;
+         if (this.hasSelection()) {
+            Vector2i origin = new Vector2i();
+            copy = this.extractSelection(source, layer != null ? layer.offsetX : 0, layer != null ? layer.offsetY : 0, origin);
+            if (copy == null) {
+               return false;
+            }
+
+            originX = origin.x;
+            originY = origin.y;
+         } else {
+            copy = source.createCopy(0, 0, source.width, source.height);
+            originX = layer != null ? layer.offsetX : 0;
+            originY = layer != null ? layer.offsetY : 0;
+         }
+
+         ImageClipboard.copy(copy, originX, originY);
+         copy.delete();
+         UIUtils.playClick();
+         return true;
+      }
+   }
+
+   public void cut() {
+      TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+      if (layer != null && layer.pixels != null && this.copyImage()) {
+         this.recordLayerChange(null, () -> {
+            Pixels pixels = layer.pixels;
+            Color transparent = new Color(0.0F, 0.0F, 0.0F, 0.0F);
+            boolean selection = this.hasSelection();
+            int ox = layer.offsetX;
+            int oy = layer.offsetY;
+
+            for (int x = 0; x < pixels.width; x++) {
+               for (int y = 0; y < pixels.height; y++) {
+                  if (!selection || this.isInsideSelection(x + ox, y + oy)) {
+                     pixels.setColor(x, y, transparent);
+                  }
+               }
+            }
+
+            layer.updateTexture();
+            this.wasChanged();
+         });
+      }
+   }
+
+   public void copyMerged() {
+      Pixels flat = this.flattenLayers();
+      if (flat != null) {
+         if (this.hasSelection()) {
+            Vector2i origin = new Vector2i();
+            Pixels cropped = this.extractSelection(flat, 0, 0, origin);
+            if (cropped != null) {
+               ImageClipboard.copy(cropped, origin.x, origin.y);
+               cropped.delete();
+               UIUtils.playClick();
+            }
+         } else {
+            ImageClipboard.copy(flat, 0, 0);
+            UIUtils.playClick();
+         }
+
+         flat.delete();
+      }
+   }
+
+   private Pixels extractSelection(Pixels source, int offsetX, int offsetY, Vector2i outOrigin) {
+      int w = this.document != null ? this.document.width : source.width;
+      int h = this.document != null ? this.document.height : source.height;
+      int minX = w;
+      int minY = h;
+      int maxX = -1;
+      int maxY = -1;
+
+      for (int dx = 0; dx < w; dx++) {
+         for (int dy = 0; dy < h; dy++) {
+            if (this.isInsideSelection(dx, dy)) {
+               if (dx < minX) {
+                  minX = dx;
+               }
+
+               if (dy < minY) {
+                  minY = dy;
+               }
+
+               if (dx > maxX) {
+                  maxX = dx;
+               }
+
+               if (dy > maxY) {
+                  maxY = dy;
+               }
+            }
+         }
+      }
+
+      if (maxX >= minX && maxY >= minY) {
+         if (outOrigin != null) {
+            outOrigin.set(minX, minY);
+         }
+
+         Pixels copy = Pixels.fromSize(maxX - minX + 1, maxY - minY + 1);
+
+         for (int dx = minX; dx <= maxX; dx++) {
+            for (int dyx = minY; dyx <= maxY; dyx++) {
+               if (this.isInsideSelection(dx, dyx)) {
+                  int lx = dx - offsetX;
+                  int ly = dyx - offsetY;
+                  if (lx >= 0 && ly >= 0 && lx < source.width && ly < source.height) {
+                     Color color = source.getColor(lx, ly);
+                     if (color != null) {
+                        copy.setColor(dx - minX, dyx - minY, color);
+                     }
+                  }
+               }
+            }
+         }
+
+         return copy;
+      } else {
+         return null;
+      }
+   }
+
+   public void pasteImage() {
+      if (this.document != null) {
+         Pixels pasted = ImageClipboard.paste();
+         if (pasted != null) {
+            this.recordLayerChange(
+               null,
+               () -> {
+                  int w = this.document.width;
+                  int h = this.document.height;
+                  Pixels layerPixels = Pixels.fromSize(w, h);
+                  int px = ImageClipboard.hasOrigin() ? ImageClipboard.getOriginX() : this.frameX + (this.w - pasted.width) / 2;
+                  int py = ImageClipboard.hasOrigin() ? ImageClipboard.getOriginY() : this.frameY + (this.h - pasted.height) / 2;
+                  layerPixels.draw(pasted, px, py);
+                  layerPixels.rewindBuffer();
+                  int index = this.document.activeLayerIndex + 1;
+                  if (index < 0) {
+                     index = this.document.layers.size();
+                  }
+
+                  this.document
+                     .layers
+                     .add(
+                        index, new TextureLayer(UIKeys.TEXTURES_LAYERS_DEFAULT_NAME.format(String.valueOf(this.document.layers.size() + 1)).get(), layerPixels)
+                     );
+                  this.setActiveLayer(index);
+                  this.clearSelection();
+                  this.wasChanged();
+               }
+            );
+            this.layersChangedCallback.run();
+            pasted.delete();
+            UIUtils.playClick();
+         }
+      }
+   }
+
+   private void copyPixel() {
+      UIContext context = this.getContext();
+      Vector2i pixel = this.getHoverPixel(context.mouseX, context.mouseY);
+      Color color = this.getMergedColor(pixel.x, pixel.y);
+      if (color != null) {
+         Window.setClipboard(color.stringify());
+         UIUtils.playClick();
+      }
+   }
+
+   protected void updateTexture() {
+      TextureLayer active = this.document == null ? null : this.document.getActiveLayer();
+      if (active != null) {
+         active.updateTexture();
+      }
+   }
+
+   public void undo() {
+      if (this.undoManager != null && this.undoManager.undo(this.document)) {
+         UIUtils.playClick();
+      }
+   }
+
+   public void redo() {
+      if (this.undoManager != null && this.undoManager.redo(this.document)) {
+         UIUtils.playClick();
+      }
+   }
+
+   public void deleteTexture() {
+      if (this.document != null) {
+         this.document.delete();
+      }
+
+      this.temporary = null;
+      this.pixels = null;
+      if (this.temporaryFlat != null) {
+         this.temporaryFlat.delete();
+         this.temporaryFlat = null;
+      }
+
+      if (this.selectionMaskTexture != null) {
+         this.selectionMaskTexture.delete();
+         this.selectionMaskTexture = null;
+      }
+
+      if (this.selectionMaskPixels != null) {
+         this.selectionMaskPixels.delete();
+         this.selectionMaskPixels = null;
+      }
+
+      this.selectionMaskDirty = true;
+   }
+
+   public void setDocument(Document document) {
+      this.lastPixel = null;
+      this.deleteTexture();
+      this.setEditing(false);
+      this.document = document;
+      this.frame = 0;
+      if (document != null && !document.layers.isEmpty()) {
+         this.setActiveLayer(MathUtils.clamp(document.activeLayerIndex < 0 ? 0 : document.activeLayerIndex, 0, document.layers.size() - 1));
+         this.updateWindow(true);
+      }
+   }
+
+   @Override
+   public void setSize(int w, int h) {
+      if (this.document == null) {
+         super.setSize(w, h);
+      } else {
+         this.document.resize(w, h);
+         TextureLayer active = this.document.getActiveLayer();
+         if (active != null) {
+            this.pixels = active.pixels;
+            this.temporary = active.texture;
+         }
+
+         this.updateWindow(true);
+      }
+   }
+
+   @Override
+   public boolean subMouseClicked(UIContext context) {
+      if (this.editing && context.mouseButton == 1 && this.area.isInside(context) && this.getActivePaintTool() == TexturePaintTool.BRUSH) {
+         this.secondaryEraser = true;
+         this.secondaryEraserToggle.accept(true);
+         this.dragging = true;
+         this.mouse = 0;
+         this.lastX = context.mouseX;
+         this.lastY = context.mouseY;
+         this.startDragging(context);
+         return true;
+      } else if (this.area.isInside(context) && this.isMouseButtonAllowed(context.mouseButton)) {
+         this.dragging = true;
+         this.mouse = context.mouseButton;
+         this.lastX = context.mouseX;
+         this.lastY = context.mouseY;
+         if (this.mouse == 0 && Window.isCtrlPressed() && this.getActivePaintTool() != TexturePaintTool.SELECTION) {
+            this.mouse = 2;
+         }
+
+         this.startDragging(context);
+         return true;
+      } else {
+         return super.subMouseClicked(context);
+      }
+   }
+
+   @Override
+   protected boolean isMouseButtonAllowed(int mouseButton) {
+      return super.isMouseButtonAllowed(mouseButton);
+   }
+
+   @Override
+   protected void startDragging(UIContext context) {
+      super.startDragging(context);
+      if (this.editing && this.mouse == 0 && this.pixelsUndo == null) {
+         TexturePaintTool tool = this.getActivePaintTool();
+         if (tool == TexturePaintTool.SELECTION) {
+            Vector2i pixel = this.getHoverPixel(context.mouseX, context.mouseY);
+            boolean subtract = Window.isCtrlPressed();
+            if (!Window.isShiftPressed() && !subtract) {
+               this.selections.clear();
+            }
+
+            this.hasSelection = !this.selections.isEmpty() || !subtract;
+            this.currentSelection = new UIPixelsEditor.SelectionRect(pixel.x, pixel.y, pixel.x, pixel.y);
+            this.currentSelectionSubtract = subtract;
+         } else if (tool == TexturePaintTool.FILL) {
+            Vector2i pixel = this.getHoverPixel(context.mouseX, context.mouseY);
+            this.onFillAt(pixel);
+         } else if (tool == TexturePaintTool.PIPETTE) {
+            Vector2i pixel = this.getHoverPixel(context.mouseX, context.mouseY);
+            Color color = this.getMergedColor(pixel.x, pixel.y);
+            if (color != null) {
+               this.pickColorConsumer.accept(color);
+            }
+         } else if (tool == TexturePaintTool.MOVE) {
+            TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+            if (layer != null) {
+               this.moveStartOffsetX = layer.offsetX;
+               this.moveStartOffsetY = layer.offsetY;
+               this.moveUndoBefore = this.document.snapshot();
+            }
+         } else {
+            if (this.isStrokePaintTool()) {
+               this.pixelsUndo = new PixelsUndo();
+               this.pixelsUndo.layerIndex = this.document == null ? -1 : this.document.activeLayerIndex;
+               this.strokeStrengths.clear();
+               this.blendStroke = tool == TexturePaintTool.BRUSH;
+               this.drawColor = tool == TexturePaintTool.ERASER ? new Color(0.0F, 0.0F, 0.0F, 0.0F) : this.colorSupplier.get();
+               Vector2i pixel = this.getHoverPixel(context.mouseX, context.mouseY);
+               this.paint(pixel.x, pixel.y);
+               this.updateTexture();
+               this.wasChanged();
+            }
+         }
+      }
+   }
+
+   @Override
+   public boolean subMouseReleased(UIContext context) {
+      if (this.dragging && this.getActivePaintTool() == TexturePaintTool.SELECTION && this.currentSelection != null) {
+         Vector2i hoverPixel = this.getHoverPixel(context.mouseX, context.mouseY);
+         this.currentSelection.x2 = hoverPixel.x;
+         this.currentSelection.y2 = hoverPixel.y;
+         this.applyCurrentSelection();
+      }
+
+      if (this.dragging && this.pixelsUndo != null) {
+         Vector2i hoverPixel = this.getHoverPixel(context.mouseX, context.mouseY);
+         if (Window.isShiftPressed() && this.lastPixel != null) {
+            LineRasterizer rasterizer = new LineRasterizer(
+               new Vector2d((double)this.lastPixel.x, (double)this.lastPixel.y), new Vector2d((double)hoverPixel.x, (double)hoverPixel.y)
+            );
+            Set<Vector2i> pixels = new HashSet<>();
+            rasterizer.setupRange(0.0F, 1.0F, 1.0F / (float)this.lastPixel.distance(hoverPixel));
+            rasterizer.solve(pixels);
+
+            for (Vector2i pixel : pixels) {
+               this.paint(pixel.x, pixel.y);
+            }
+
+            this.updateTexture();
+         }
+
+         this.undoManager.pushUndo(this.pixelsUndo);
+         this.pixelsUndo = null;
+         this.strokeStrengths.clear();
+         this.lastPixel = hoverPixel;
+      }
+
+      if (this.secondaryEraser) {
+         this.secondaryEraser = false;
+         this.secondaryEraserToggle.accept(false);
+      }
+
+      if (this.moveUndoBefore != null) {
+         TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+         boolean moved = layer != null && (layer.offsetX != this.moveStartOffsetX || layer.offsetY != this.moveStartOffsetY);
+         if (moved && this.undoManager != null) {
+            this.undoManager.pushUndo(new LayerStateUndo(this.moveUndoBefore, this.document.snapshot()));
+         }
+
+         this.moveUndoBefore = null;
+      }
+
+      return super.subMouseReleased(context);
+   }
+
+   @Override
+   protected void renderBackground(UIContext context) {
+   }
+
+   @Override
+   protected void renderCanvasFrame(UIContext context) {
+      int x = -this.w / 2;
+      int y = -this.h / 2;
+      Area area = this.calculate(x, y, x + this.w, y + this.h);
+      if (!this.editing) {
+         Texture texture = this.getRenderTexture(context);
+         if (texture != null) {
+            this.renderWindowOf(context, texture, area.x, area.y, area.w, area.h);
+         }
+      } else if (this.document != null) {
+         this.renderOnionSkin(context);
+         this.renderLayers(context, this.frameX, this.frameY, 1.0F);
+      }
+
+      if (this.isStrokePaintTool()) {
+         int pixelX = (int)Math.floor(this.scaleX.from((double)context.mouseX));
+         int pixelY = (int)Math.floor(this.scaleY.from((double)context.mouseY));
+         this.renderStrokePreview(context, pixelX, pixelY);
+      }
+
+      if (this.hasSelection || this.currentSelection != null) {
+         context.batcher.clip(this.area, context);
+         this.renderSelection(context);
+         context.batcher.unclip(context);
+      }
+
+      if (this.editing && this.dragging && (this.lastX != context.mouseX || this.lastY != context.mouseY) && this.mouse == 0) {
+         if (this.getActivePaintTool() == TexturePaintTool.SELECTION) {
+            Vector2i current = this.getHoverPixel(context.mouseX, context.mouseY);
+            if (this.currentSelection != null) {
+               this.currentSelection.x2 = current.x;
+               this.currentSelection.y2 = current.y;
+            }
+
+            this.lastX = context.mouseX;
+            this.lastY = context.mouseY;
+         } else if (this.getActivePaintTool() == TexturePaintTool.MOVE) {
+            TextureLayer layer = this.document == null ? null : this.document.getActiveLayer();
+            if (layer != null) {
+               Vector2i start = this.getHoverPixel(this.lastX, this.lastY);
+               Vector2i current = this.getHoverPixel(context.mouseX, context.mouseY);
+               int newX = this.moveStartOffsetX + (current.x - start.x);
+               int newY = this.moveStartOffsetY + (current.y - start.y);
+               if (newX != layer.offsetX || newY != layer.offsetY) {
+                  layer.offsetX = newX;
+                  layer.offsetY = newY;
+                  this.wasChanged();
+               }
+            }
+         } else if (this.isStrokePaintTool() && this.pixelsUndo != null) {
+            Vector2i last = this.getHoverPixel(this.lastX, this.lastY);
+            Vector2i current = this.getHoverPixel(context.mouseX, context.mouseY);
+            double distance = Math.max(new Vector2d((double)current.x, (double)current.y).distance((double)last.x, (double)last.y), 1.0);
+
+            for (int i = 0; (double)i <= distance; i++) {
+               int xx = (int)Lerps.lerp((double)last.x, (double)current.x, (double)i / distance);
+               int yy = (int)Lerps.lerp((double)last.y, (double)current.y, (double)i / distance);
+               this.paint(xx, yy);
+            }
+
+            this.wasChanged();
+            this.updateTexture();
+            this.lastX = context.mouseX;
+            this.lastY = context.mouseY;
+         }
+      }
+   }
+
+   private void renderOnionSkin(UIContext context) {
+      TextureAnimation animation = this.document.animation;
+      if (this.onionSkin && animation != null && animation.frames.size() >= 2) {
+         int count = animation.frames.size();
+         int image = animation.frames.get((this.frame - 1 + count) % count).index;
+         if (image >= 0 && image < this.document.imageCount()) {
+            this.renderLayers(context, 0, image * this.document.frameHeight(), 0.35F);
+         }
+      }
+   }
+
+   protected void renderLayers(UIContext context, int frameX, int frameY, float alpha) {
+      int vx = -this.w / 2;
+      int vy = -this.h / 2;
+
+      for (TextureLayer layer : this.document.layers) {
+         if (layer.visible) {
+            int x1 = Math.max(frameX, layer.offsetX);
+            int y1 = Math.max(frameY, layer.offsetY);
+            int x2 = Math.min(frameX + this.w, layer.offsetX + layer.width());
+            int y2 = Math.min(frameY + this.h, layer.offsetY + layer.height());
+            if (x2 > x1 && y2 > y1) {
+               Area part = this.calculate(vx + x1 - frameX, vy + y1 - frameY, vx + x2 - frameX, vy + y2 - frameY);
+               int color = Colors.setA(-1, layer.opacity * alpha);
+               layer.draw(
+                  context.batcher,
+                  color,
+                  (float)part.x,
+                  (float)part.y,
+                  (float)part.w,
+                  (float)part.h,
+                  x1 - layer.offsetX,
+                  y1 - layer.offsetY,
+                  x2 - layer.offsetX,
+                  y2 - layer.offsetY
+               );
+            }
+         }
+      }
+   }
+
+   private void renderWindowOf(UIContext context, Texture texture, int ax, int ay, int aw, int ah) {
+      if (texture.width == this.docW() && texture.height == this.docH()) {
+         context.batcher
+            .texturedBox(
+               texture,
+               -1,
+               (float)ax,
+               (float)ay,
+               (float)aw,
+               (float)ah,
+               (float)this.frameX,
+               (float)this.frameY,
+               (float)(this.frameX + this.w),
+               (float)(this.frameY + this.h),
+               texture.width,
+               texture.height
+            );
+      } else {
+         context.batcher.fullTexturedBox(texture, (float)ax, (float)ay, (float)aw, (float)ah);
+      }
+   }
+
+   public Pixels flattenLayers() {
+      return this.document == null ? null : this.document.flatten();
+   }
+
+   protected Texture getRenderTexture(UIContext context) {
+      return this.document != null && !this.document.layers.isEmpty() && !this.editing ? this.getTemporaryTexture() : this.temporary;
+   }
+
+   public static int checkerboardColor(float brightness) {
+      int value = (int)(MathUtils.clamp(brightness, 0.0F, 1.0F) * 255.0F);
+      return Colors.setA(value << 16 | value << 8 | value, 1.0F);
+   }
+
+   @Override
+   protected void renderCheckboard(UIContext context, Area area) {
+      context.batcher.iconArea(Icons.CHECKBOARD, checkerboardColor(this.backgroundSupplier.get()), (float)area.x, (float)area.y, (float)area.w, (float)area.h);
+   }
+
+   @Override
+   protected void renderForeground(UIContext context) {
+      super.renderForeground(context);
+   }
+
+   @Environment(EnvType.CLIENT)
+   public static class SelectionRect {
+      public int x1;
+      public int y1;
+      public int x2;
+      public int y2;
+
+      public SelectionRect(int x1, int y1, int x2, int y2) {
+         this.x1 = x1;
+         this.y1 = y1;
+         this.x2 = x2;
+         this.y2 = y2;
+      }
+
+      public boolean isInside(int x, int y) {
+         int minX = Math.min(this.x1, this.x2);
+         int maxX = Math.max(this.x1, this.x2);
+         int minY = Math.min(this.y1, this.y2);
+         int maxY = Math.max(this.y1, this.y2);
+         int i = 0;
+         return x >= minX && x <= maxX && y >= minY && y <= maxY;
+      }
+   }
+}

@@ -1,0 +1,467 @@
+package mchorse.bbs_mod.ui.utils.pose;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.function.Consumer;
+import mchorse.bbs_mod.cubic.IBoneHierarchy;
+import mchorse.bbs_mod.data.types.MapType;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.UISection;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIToggle;
+import mchorse.bbs_mod.ui.framework.elements.input.UIColor;
+import mchorse.bbs_mod.ui.framework.elements.input.UIDeltaPropTransform;
+import mchorse.bbs_mod.ui.framework.elements.input.UIPropTransform;
+import mchorse.bbs_mod.ui.framework.elements.input.UISliderTrackpad;
+import mchorse.bbs_mod.ui.utils.BoneSelection;
+import mchorse.bbs_mod.ui.utils.IBoneSelectionHost;
+import mchorse.bbs_mod.ui.utils.UI;
+import mchorse.bbs_mod.ui.utils.context.MenuIcon;
+import mchorse.bbs_mod.ui.utils.context.MenuVerb;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.ui.utils.presets.UIDataContextMenu;
+import mchorse.bbs_mod.utils.CollectionUtils;
+import mchorse.bbs_mod.utils.joml.Matrices;
+import mchorse.bbs_mod.utils.pose.Pose;
+import mchorse.bbs_mod.utils.pose.PoseManager;
+import mchorse.bbs_mod.utils.pose.PoseTransform;
+import mchorse.bbs_mod.utils.pose.Transform;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import org.joml.Vector3f;
+
+@Environment(EnvType.CLIENT)
+public class UIPoseEditor extends UIElement {
+   public static final int WIDE_WIDTH = 340;
+   private static final Map<String, Boolean> SECTION_FOLDS = new HashMap<>();
+   public UIBoneList groups;
+   public UISliderTrackpad fix;
+   public UIToggle boneVisible;
+   public UIColor color;
+   public UIColor overlay;
+   public UISliderTrackpad lighting;
+   public UIPropTransform transform;
+   public UISection material;
+   private String group = "";
+   private boolean hasBones = true;
+   private boolean poseOnly;
+   private Pose pose;
+   protected IBoneHierarchy model;
+   protected Map<String, String> flippedParts;
+   private final BoneSelection detachedSelection = new BoneSelection();
+
+   public UIPoseEditor() {
+      this.groups = new UIBoneList(this::pickBones);
+      this.groups.onFiltered = this::afterFilter;
+      this.groups.list.h(104).expand();
+      this.groups.expand();
+      this.expand();
+      this.groups.list.context(() -> {
+         UIDataContextMenu menu = new UIDataContextMenu(PoseManager.INSTANCE, this.group, () -> this.pose.toData(), this::pastePose);
+         menu.bar.register(new MenuIcon(Icons.CONVERT, UIKeys.POSE_CONTEXT_FLIP_POSE, MenuVerb.Slot.COMMON, this::flipPose).keepOpen());
+         return menu;
+      });
+      this.boneVisible = new UIToggle(UIKeys.MODEL_EDITOR_BONE_VISIBLE, true, toggle -> {
+         boolean visible = toggle.getValue();
+         this.forEachSelectedPose(pt -> this.setBoneVisible(pt, visible));
+         this.boneVisible.setValue(visible);
+      });
+      this.boneVisible.context(menu -> menu.action(Icons.DOWNLOAD, UIKeys.POSE_CONTEXT_APPLY, () -> {
+            boolean visible = this.boneVisible.getValue();
+            this.applyChildren(pt -> this.setBoneVisible(pt, visible));
+         }));
+      this.fix = new UISliderTrackpad(v -> this.applyFixToSelection(v.floatValue()));
+      this.fix.limit(0.0, 1.0).increment(0.1).values(0.1, 0.05, 0.2);
+      this.fix.tooltip(UIKeys.POSE_CONTEXT_FIX_TOOLTIP);
+      this.fix
+         .context(menu -> menu.action(Icons.DOWNLOAD, UIKeys.POSE_CONTEXT_APPLY, () -> this.applyChildren(p -> this.setFix(p, (float)this.fix.getValue()))));
+      this.color = new UIColor(c -> this.applyColorToSelection(c));
+      this.color.withAlpha();
+      this.color
+         .context(
+            menu -> menu.action(
+                  Icons.DOWNLOAD, UIKeys.POSE_CONTEXT_APPLY, () -> this.applyChildren(p -> this.setColor(p, this.color.picker.color.getARGBColor()))
+               )
+         );
+      this.overlay = new UIColor(c -> this.applyOverlayToSelection(c));
+      this.overlay.withAlpha();
+      this.overlay.tooltip(UIKeys.FORMS_EDITORS_MATERIAL_OVERLAY_TOOLTIP);
+      this.overlay
+         .context(
+            menu -> menu.action(
+                  Icons.DOWNLOAD, UIKeys.POSE_CONTEXT_APPLY, () -> this.applyChildren(p -> this.setOverlay(p, this.overlay.picker.color.getARGBColor()))
+               )
+         );
+      this.lighting = new UISliderTrackpad(v -> this.applyLightingToSelection(v.floatValue()));
+      this.lighting.limit(0.0, 1.0);
+      this.lighting.tooltip(UIKeys.FORMS_EDITORS_MATERIAL_GLOW_TOOLTIP);
+      this.lighting
+         .context(
+            menu -> menu.action(Icons.DOWNLOAD, UIKeys.POSE_CONTEXT_APPLY, () -> this.applyChildren(p -> this.setLighting(p, (float)this.lighting.getValue())))
+         );
+      this.transform = this.createTransformEditor();
+      this.transform.setModel();
+      this.keys().register(Keys.TRANSFORMATIONS_TOGGLE_FIX, this::toggleFix).category(UIKeys.TRANSFORMS_KEYS_CATEGORY);
+      this.column().vertical().stretch();
+      this.buildLayout(false);
+   }
+
+   public static UISection materialSection(UIColor color, UIColor overlay, UISliderTrackpad lighting) {
+      UISection section = new UISection(UIKeys.FORMS_EDITORS_MATERIAL).remember(SECTION_FOLDS, "material", false);
+      section.fields
+         .add(
+            UI.labelRow(UIKeys.FORMS_EDITORS_MATERIAL_COLOR, color),
+            UI.labelRow(UIKeys.FORMS_EDITORS_MATERIAL_OVERLAY, overlay),
+            UI.labelRow(UIKeys.FORMS_EDITORS_MATERIAL_GLOW, lighting)
+         );
+      return section;
+   }
+
+   public void buildLayout(boolean wide) {
+      this.removeAll();
+      this.material = materialSection(this.color, this.overlay, this.lighting);
+      this.material.setVisible(this.hasBones);
+      UIElement[] fields = this.poseOnly
+         ? new UIElement[]{this.boneVisible, this.transform}
+         : new UIElement[]{this.boneVisible, UI.labelRow(UIKeys.POSE_CONTEXT_FIX, this.fix), this.transform, this.material};
+      if (wide) {
+         this.add(UI.row(UI.column(fields), UI.column(this.groups).expand()).expand());
+      } else {
+         this.add(this.groups);
+         this.add(fields);
+      }
+   }
+
+   public UIPoseEditor poseOnly() {
+      this.poseOnly = true;
+      this.buildLayout(false);
+      return this;
+   }
+
+   private void applyChildren(Consumer<PoseTransform> consumer) {
+      if (this.model != null) {
+         for (String bone : new ArrayList<>(this.groups.list.getCurrent())) {
+            for (String key : this.model.getAllChildrenKeys(bone)) {
+               consumer.accept(this.pose.getOrCreate(key));
+            }
+         }
+      }
+   }
+
+   public Pose getPose() {
+      return this.pose;
+   }
+
+   public String getGroup() {
+      return this.groups.list.getCurrentFirst();
+   }
+
+   protected void pastePose(MapType data) {
+      this.restoreSelectionAfter(() -> this.pose.fromData(data));
+   }
+
+   protected void flipPose() {
+      this.restoreSelectionAfter(() -> this.pose.flip(this.flippedParts));
+   }
+
+   private void restoreSelectionAfter(Runnable action) {
+      List<String> current = new ArrayList<>(this.groups.list.getCurrent());
+      action.run();
+      this.groups.list.setCurrent(current);
+      this.pickBones(this.groups.list.getCurrent());
+   }
+
+   public void setPose(Pose pose, String group) {
+      this.pose = pose;
+      this.group = group;
+   }
+
+   public void fillGroups(Collection<String> groups, boolean reset) {
+      this.model = null;
+      this.flippedParts = null;
+      this.groups.list.setHierarchy(null, null);
+      this.fillInGroups(groups, reset, true);
+   }
+
+   public void fillGroups(IBoneHierarchy model, Map<String, String> flippedParts, boolean reset) {
+      this.fillGroups(model, flippedParts, reset, null);
+   }
+
+   public void fillGroups(IBoneHierarchy model, Map<String, String> flippedParts, boolean reset, Collection<String> disabledBones) {
+      this.model = model;
+      this.flippedParts = flippedParts;
+      this.groups.list.setHierarchy(model, bone -> PoseBones.isHidden(disabledBones, bone));
+      if (model == null) {
+         this.fillInGroups(Collections.emptyList(), reset, false);
+      } else {
+         List<String> bones = new ArrayList<>(model.getGroupKeysInHierarchyOrder());
+         bones.removeIf(bone -> PoseBones.isHidden(disabledBones, bone));
+         this.fillInGroups(bones, reset, false);
+      }
+   }
+
+   private void fillInGroups(Collection<String> groups, boolean reset, boolean sort) {
+      this.groups.setSource(groups, sort);
+      this.groups.filter(reset);
+   }
+
+   protected BoneSelection boneSelection() {
+      IBoneSelectionHost host = this.selectionAnchor().getAncestor(IBoneSelectionHost.class);
+      return host == null ? this.detachedSelection : host.getBoneSelection();
+   }
+
+   protected UIElement selectionAnchor() {
+      return this;
+   }
+
+   private void afterFilter(boolean reset) {
+      boolean hasBones = this.groups.hasBones();
+      this.hasBones = hasBones;
+      this.fix.setVisible(hasBones);
+      this.boneVisible.setVisible(hasBones);
+      this.transform.setVisible(hasBones);
+      this.material.setVisible(hasBones);
+      List<String> list = this.groups.list.getList();
+      int i = Math.max(reset ? 0 : list.indexOf(this.boneSelection().get()), 0);
+      this.groups.list.setCurrentScroll(CollectionUtils.getSafe(list, i));
+      this.pickBones(this.groups.list.getCurrent());
+   }
+
+   public void selectBone(String bone) {
+      this.selectBone(bone, false);
+   }
+
+   public boolean hasBone(String bone) {
+      return bone != null && !bone.isEmpty() && this.groups.list.getList().contains(bone);
+   }
+
+   public void selectBone(String bone, boolean additive) {
+      this.boneSelection().set(bone);
+      if (additive) {
+         int index = this.groups.list.getList().indexOf(bone);
+         if (index != -1) {
+            this.groups.list.toggleIndex(index);
+            if (this.groups.list.getCurrent().isEmpty()) {
+               this.groups.list.toggleIndex(index);
+            }
+         }
+      } else {
+         this.groups.list.setCurrentScroll(bone);
+      }
+
+      this.pickBones(this.groups.list.getCurrent());
+   }
+
+   public void restoreSelection(List<String> bones) {
+      if (bones != null && !bones.isEmpty()) {
+         this.groups.list.setCurrent(bones);
+         this.pickBones(this.groups.list.getCurrent());
+      }
+   }
+
+   protected UIPropTransform createTransformEditor() {
+      return new UIPoseEditor.UIPosePropTransform();
+   }
+
+   protected void pickBone(String bone) {
+      if (bone != null && !bone.isEmpty()) {
+         this.pickBones(Collections.singletonList(bone));
+      } else {
+         this.pickBones(Collections.emptyList());
+      }
+   }
+
+   protected void pickBones(List<String> bones) {
+      if (bones != null && !bones.isEmpty()) {
+         String primary = bones.get(0);
+         this.boneSelection().set(primary);
+         PoseTransform poseTransform = this.pose.getOrCreate(primary);
+         this.fix.setValue((double)poseTransform.fix);
+         this.boneVisible.setValue(poseTransform.visible);
+         this.color.setColor(poseTransform.color.getARGBColor());
+         this.overlay.setColor(poseTransform.overlay.getARGBColor());
+         this.lighting.setValue((double)poseTransform.lighting);
+         this.transform.setTransform(poseTransform);
+      } else {
+         this.boneSelection().set("");
+         this.fix.setValue(0.0);
+         this.boneVisible.setValue(true);
+         this.color.setColor(-1);
+         this.overlay.setColor(16777215);
+         this.lighting.setValue(0.0);
+         this.transform.setTransform(null);
+      }
+   }
+
+   private void forEachSelectedPose(Consumer<? super PoseTransform> consumer) {
+      for (String bone : new ArrayList<>(this.groups.list.getCurrent())) {
+         consumer.accept(this.pose.getOrCreate(bone));
+      }
+   }
+
+   public Map<String, UIPoseEditor.BoneEdit> resolveBoneEdits(boolean mirror, boolean invert) {
+      Map<String, UIPoseEditor.BoneEdit> edits = new LinkedHashMap<>();
+      List<String> selected = this.groups.list.getCurrent();
+
+      for (int i = 0; i < selected.size(); i++) {
+         edits.put(selected.get(i), new UIPoseEditor.BoneEdit(false, invert && i % 2 == 1));
+      }
+
+      if (mirror) {
+         for (String bone : new ArrayList<>(edits.keySet())) {
+            String partner = this.mirrorPartner(bone);
+            if (partner != null && !edits.containsKey(partner)) {
+               edits.put(partner, new UIPoseEditor.BoneEdit(true, false));
+            }
+         }
+      }
+
+      return edits;
+   }
+
+   private String mirrorPartner(String bone) {
+      String partner = null;
+      if (this.flippedParts != null && !this.flippedParts.isEmpty()) {
+         partner = this.flippedParts.get(bone);
+         if (partner == null) {
+            for (Entry<String, String> entry : this.flippedParts.entrySet()) {
+               if (bone.equals(entry.getValue())) {
+                  partner = entry.getKey();
+                  break;
+               }
+            }
+         }
+      }
+
+      if (partner == null) {
+         String mirrored = Pose.getMirrorName(bone);
+         partner = mirrored.equals(bone) ? null : mirrored;
+      }
+
+      return partner != null && this.groups.list.getList().contains(partner) ? partner : null;
+   }
+
+   public void applyToBone(UIPoseEditor.BoneEdit edit, PoseTransform pt, Consumer<Transform> consumer) {
+      if (edit.mirror) {
+         pt.mirrorX();
+      }
+
+      if (edit.invert) {
+         negateRotation(pt);
+      }
+
+      consumer.accept(pt);
+      if (edit.invert) {
+         negateRotation(pt);
+      }
+
+      if (edit.mirror) {
+         pt.mirrorX();
+      }
+   }
+
+   private static void negateRotation(Transform transform) {
+      if (transform.rotationMode == Transform.RotationMode.QUATERNION) {
+         Vector3f euler = Matrices.toEulerZYXRadians(transform.quat, new Vector3f());
+         transform.quat.set(Matrices.toQuaternionZYXRadians(-euler.x, -euler.y, -euler.z));
+      } else {
+         transform.rotate.mul(-1.0F, -1.0F, -1.0F);
+      }
+   }
+
+   private void applyFixToSelection(float value) {
+      this.forEachSelectedPose(pt -> this.setFix(pt, value));
+      this.fix.setValue((double)value);
+   }
+
+   private void applyColorToSelection(int argb) {
+      this.forEachSelectedPose(pt -> this.setColor(pt, argb));
+      this.color.setColor(argb);
+   }
+
+   private void applyOverlayToSelection(int argb) {
+      this.forEachSelectedPose(pt -> this.setOverlay(pt, argb));
+      this.overlay.setColor(argb);
+   }
+
+   private void applyLightingToSelection(float value) {
+      this.forEachSelectedPose(pt -> this.setLighting(pt, value));
+      this.lighting.setValue((double)value);
+   }
+
+   private void toggleFix() {
+      if (!this.poseOnly && !this.groups.list.getCurrent().isEmpty()) {
+         float next = this.fix.getValue() >= 0.5 ? 0.0F : 1.0F;
+         this.applyFixToSelection(next);
+      }
+   }
+
+   protected void setBoneVisible(PoseTransform transform, boolean value) {
+      transform.visible = value;
+   }
+
+   protected void setFix(PoseTransform transform, float value) {
+      transform.fix = value;
+   }
+
+   protected void setColor(PoseTransform transform, int value) {
+      transform.color.set(value);
+   }
+
+   protected void setOverlay(PoseTransform poseTransform, int value) {
+      poseTransform.overlay.set(value);
+   }
+
+   protected void setLighting(PoseTransform poseTransform, float value) {
+      poseTransform.lighting = value;
+   }
+
+   @Environment(EnvType.CLIENT)
+   public static class BoneEdit {
+      public final boolean mirror;
+      public final boolean invert;
+
+      public BoneEdit(boolean mirror, boolean invert) {
+         this.mirror = mirror;
+         this.invert = invert;
+      }
+   }
+
+   @Environment(EnvType.CLIENT)
+   private class UIPosePropTransform extends UIDeltaPropTransform {
+      UIPosePropTransform() {
+         this.enableHotkeys();
+      }
+
+      @Override
+      protected boolean supportsMirror() {
+         return true;
+      }
+
+      @Override
+      protected void applyToSelection(Consumer<Transform> consumer) {
+         for (Entry<String, UIPoseEditor.BoneEdit> target : UIPoseEditor.this.resolveBoneEdits(this.isMirrorEdit(), this.isAlternateInvert()).entrySet()) {
+            UIPoseEditor.this.applyToBone(target.getValue(), UIPoseEditor.this.pose.getOrCreate(target.getKey()), consumer);
+         }
+      }
+
+      @Override
+      protected void reset() {
+         this.preCallback();
+         this.applyToTarget(t -> {
+            t.translate.set(0.0F, 0.0F, 0.0F);
+            t.scale.set(1.0F, 1.0F, 1.0F);
+            t.resetRotation();
+         });
+         this.postCallback();
+         this.syncTargetTransform();
+      }
+   }
+}

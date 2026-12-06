@@ -1,0 +1,137 @@
+package mchorse.bbs_mod.ui.framework.elements.input.keyframes.factories;
+
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.IUIElement;
+import mchorse.bbs_mod.ui.framework.elements.input.UITrackpad;
+import mchorse.bbs_mod.ui.framework.elements.input.keyframes.UIKeyframes;
+import mchorse.bbs_mod.ui.framework.elements.input.keyframes.factories.utils.UIBezierHandles;
+import mchorse.bbs_mod.ui.framework.elements.utils.FontRenderer;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.keyframes.Keyframe;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public abstract class UINumericKeyframeFactory<T extends Number> extends UIKeyframeFactory<T> {
+   protected UITrackpad value = new UITrackpad(v -> this.setValue(v));
+   protected UIBezierHandles handles;
+   private int lastMouseX;
+   private boolean editingMode;
+   private double editingInitialValue;
+
+   public UINumericKeyframeFactory(Keyframe<T> keyframe, UIKeyframes editor) {
+      super(keyframe, editor);
+      this.value.setValue(this.getNumericValue(keyframe.getValue()));
+      this.handles = new UIBezierHandles(keyframe);
+      this.keys().register(Keys.TRANSFORMATIONS_TRANSLATE, this::startEditingMode).category(UIKeys.TRANSFORMS_KEYS_CATEGORY);
+      this.scroll.add(new IUIElement[]{this.value, this.handles.createColumn()});
+   }
+
+   protected abstract double getNumericValue(T var1);
+
+   protected abstract void setKeyframeValue(Keyframe<T> var1, double var2);
+
+   private void setValue(double value) {
+      Keyframe<T> target = this.getEditTarget();
+      this.setKeyframeValue(target, value);
+      this.editor.getGraph().setValue(target.getValue(), true, true);
+   }
+
+   private void startEditingMode() {
+      UIContext context = this.getContext();
+      if (context != null) {
+         this.editingInitialValue = this.value.getValue();
+         this.lastMouseX = context.mouseX;
+         this.editingMode = true;
+      }
+   }
+
+   private void stopEditingMode(boolean accept) {
+      if (this.editingMode) {
+         this.editingMode = false;
+         if (!accept) {
+            this.value.setValue(this.editingInitialValue);
+            this.setValue(this.editingInitialValue);
+         }
+      }
+   }
+
+   @Override
+   public boolean subMouseClicked(UIContext context) {
+      if (this.editingMode) {
+         if (context.mouseButton == 0) {
+            this.stopEditingMode(true);
+            return true;
+         }
+
+         if (context.mouseButton == 1) {
+            this.stopEditingMode(false);
+            return true;
+         }
+      }
+
+      return super.subMouseClicked(context);
+   }
+
+   @Override
+   protected boolean subKeyPressed(UIContext context) {
+      if (this.editingMode) {
+         if (context.isPressed(257)) {
+            this.stopEditingMode(true);
+            return true;
+         }
+
+         if (context.isPressed(256)) {
+            this.stopEditingMode(false);
+            return true;
+         }
+      }
+
+      return super.subKeyPressed(context);
+   }
+
+   private boolean isBusy() {
+      return this.editingMode || this.value.isDragging() || this.value.textbox.isFocused();
+   }
+
+   @Override
+   public void render(UIContext context) {
+      if (this.followsPlayhead() && !this.isBusy()) {
+         this.value.setValue(this.getNumericValue(this.getDisplayValue()));
+      }
+
+      super.render(context);
+      if (this.editingMode) {
+         int dx = context.mouseX - this.lastMouseX;
+         if (dx != 0) {
+            double modifier = this.value.getValueModifier();
+            double newValue = MathUtils.clamp(this.value.getValue() + (double)dx * modifier, this.value.min, this.value.max);
+            if (this.value.integer) {
+               newValue = (double)((int)newValue);
+            }
+
+            this.value.setValue(newValue);
+            this.setValue(newValue);
+            this.lastMouseX = context.mouseX;
+         }
+
+         String label = UIKeys.TRANSFORMS_EDITING.get();
+         FontRenderer font = context.batcher.getFont();
+         int x = this.area.mx(font.getWidth(label));
+         int y = this.area.my(font.getHeight());
+         context.batcher.textCard(label, (float)x, (float)y, -1, -2013265920);
+      }
+   }
+
+   @Override
+   public void update() {
+      super.update();
+      if (!this.isBusy()) {
+         this.value.setValue(this.getNumericValue(this.getDisplayValue()));
+      }
+
+      this.handles.update();
+   }
+}

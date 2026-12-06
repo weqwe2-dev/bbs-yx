@@ -1,0 +1,310 @@
+package mchorse.bbs_mod.ui.film.controller;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import java.util.List;
+import java.util.Map.Entry;
+import java.util.function.BiConsumer;
+import mchorse.bbs_mod.BBSSettings;
+import mchorse.bbs_mod.client.BBSRendering;
+import mchorse.bbs_mod.film.FilmControllerContext;
+import mchorse.bbs_mod.film.FilmEntityRenderer;
+import mchorse.bbs_mod.film.FilmTarget;
+import mchorse.bbs_mod.film.replays.Replay;
+import mchorse.bbs_mod.forms.FormUtils;
+import mchorse.bbs_mod.forms.entities.IEntity;
+import mchorse.bbs_mod.forms.forms.Form;
+import mchorse.bbs_mod.graphics.InverseView;
+import mchorse.bbs_mod.graphics.texture.Texture;
+import mchorse.bbs_mod.graphics.window.Window;
+import mchorse.bbs_mod.resources.Link;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.utils.StencilMap;
+import mchorse.bbs_mod.ui.utils.Area;
+import mchorse.bbs_mod.ui.utils.Gizmo;
+import mchorse.bbs_mod.ui.utils.StencilFormFramebuffer;
+import mchorse.bbs_mod.utils.MatrixStackUtils;
+import mchorse.bbs_mod.utils.Pair;
+import mchorse.bbs_mod.utils.profiler.BBSProfiler;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+import net.minecraft.class_310;
+import net.minecraft.class_4587;
+import net.minecraft.class_8251;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+
+@Environment(EnvType.CLIENT)
+public class FilmStencilPicker {
+   private static final int REPLAY_STENCIL_OFFSET = 20;
+   private final UIFilmController controller;
+   private final StencilFormFramebuffer stencil = new StencilFormFramebuffer();
+   private final StencilMap stencilMap = new StencilMap();
+   private int hoveredReplayIndex = -1;
+   private final Matrix4f lastPickView = new Matrix4f();
+   private final Matrix4f lastPickProjection = new Matrix4f();
+   private int lastPickMouseX = Integer.MIN_VALUE;
+   private int lastPickMouseY;
+   private boolean lastPickAlt;
+   private int lastPickCursor;
+   private int lastPickReplayIndex;
+   private FilmTarget lastPickTarget;
+   private int lastPickReplayCount;
+   private int framesSincePick;
+   private static final int PICK_HEARTBEAT = 15;
+   private UIElement pickOwner;
+   private String excludedReplay;
+   private BiConsumer<String, Pair<Form, String>> pickCallback;
+
+   public FilmStencilPicker(UIFilmController controller) {
+      this.controller = controller;
+   }
+
+   public StencilFormFramebuffer getStencil() {
+      return this.stencil;
+   }
+
+   public void toggleTargetPick(UIElement owner, String excludedReplay, BiConsumer<String, Pair<Form, String>> callback) {
+      boolean cancel = this.pickOwner == owner;
+      this.cancelTargetPick();
+      if (!cancel) {
+         this.pickOwner = owner;
+         this.excludedReplay = excludedReplay;
+         this.pickCallback = callback;
+      }
+   }
+
+   public void cancelTargetPick() {
+      this.pickOwner = null;
+      this.pickCallback = null;
+      this.excludedReplay = null;
+      this.hoveredReplayIndex = -1;
+      this.stencil.clearPicking();
+      this.lastPickMouseX = Integer.MIN_VALUE;
+   }
+
+   public boolean isPickingTarget() {
+      if (this.pickOwner != null && !this.pickOwner.canBeSeen()) {
+         this.cancelTargetPick();
+      }
+
+      return this.pickCallback != null;
+   }
+
+   public boolean isPickingTarget(UIElement owner) {
+      return this.isPickingTarget() && this.pickOwner == owner;
+   }
+
+   public boolean pickTarget(UIContext context) {
+      if (this.isPickingTarget() && this.controller.panel.preview.getViewport().isInside(context)) {
+         if (context.mouseButton == 1) {
+            this.cancelTargetPick();
+         } else if (context.mouseButton == 0) {
+            Pair<Form, String> pair = this.stencil.getPicked();
+            if (pair != null && pair.a != null) {
+               Form root = FormUtils.getRoot(pair.a);
+
+               for (Entry<String, IEntity> entry : this.controller.getEntities().entrySet()) {
+                  if (entry.getValue().getForm() == root && !entry.getKey().equals(this.excludedReplay)) {
+                     BiConsumer<String, Pair<Form, String>> callback = this.pickCallback;
+                     this.cancelTargetPick();
+                     callback.accept(entry.getKey(), pair);
+                     break;
+                  }
+               }
+            }
+         }
+
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   public int getHoveredReplayIndex() {
+      return this.hoveredReplayIndex;
+   }
+
+   public void renderPreview(UIContext context, Area area) {
+      if (!this.controller.panel.isFlying() && this.controller.worldRenderContext() != null) {
+         boolean altPressed = Window.isAltPressed() && !this.isPickingTarget();
+         RenderSystem.depthFunc(513);
+         MatrixStackUtils.cacheMatrices();
+         RenderSystem.setProjectionMatrix(this.controller.panel.lastProjection, class_8251.field_43361);
+         InverseView.set(new Matrix3f(this.controller.panel.lastView).invert());
+         class_4587 worldStack = this.controller.worldRenderContext().matrixStack();
+         worldStack.method_22903();
+         worldStack.method_34426();
+         MatrixStackUtils.multiply(worldStack, this.controller.panel.lastView);
+         this.renderStencil(this.controller.worldRenderContext(), this.controller.getContext(), altPressed);
+         worldStack.method_22909();
+         MatrixStackUtils.restoreMatrices();
+         RenderSystem.depthFunc(519);
+         this.hoveredReplayIndex = -1;
+         if (this.controller.canShowGizmo()) {
+            this.controller.gizmo().update(context);
+            this.controller.gizmo().renderSphereHighlight(context);
+            this.controller.gizmo().renderReadout(context);
+         }
+
+         if (this.stencil.hasPicked()) {
+            int index = this.stencil.getIndex();
+            Pair<Form, String> pair = this.stencil.getPicked();
+            this.stencil.renderPreview(context, area);
+            if (altPressed) {
+               int selectedReplayIndex = this.controller.getCurrentReplayIndex();
+               int stencilIndex = index - 20;
+               if (stencilIndex >= 0 && stencilIndex < this.controller.panel.getData().replays.getList().size() && stencilIndex != selectedReplayIndex) {
+                  this.hoveredReplayIndex = stencilIndex;
+                  String label = this.controller.panel.getData().replays.getList().get(stencilIndex).getName();
+                  context.batcher.textCard(label, (float)(context.mouseX + 12), (float)(context.mouseY + 8));
+               } else if (pair != null && pair.a != null) {
+                  String label = pair.a.getFormIdOrName();
+                  if (!pair.b.isEmpty()) {
+                     label = label + " - " + pair.b;
+                  }
+
+                  context.batcher.textCard(label, (float)(context.mouseX + 12), (float)(context.mouseY + 8));
+               }
+            } else if (pair != null && pair.a != null) {
+               String label = pair.a.getFormIdOrName();
+               if (!pair.b.isEmpty()) {
+                  label = label + " - " + pair.b;
+               }
+
+               context.batcher.textCard(label, (float)(context.mouseX + 12), (float)(context.mouseY + 8));
+            }
+         }
+      }
+   }
+
+   private void renderStencil(WorldRenderContext renderContext, UIContext context, boolean altPressed) {
+      Area viewport = this.controller.panel.preview.getViewport();
+      if (viewport.isInside(context) && this.controller.getControlled() == null) {
+         IEntity entity = this.controller.getCurrentEntity();
+         if ((entity == null || this.controller.getPovMode() == 3 && entity == this.controller.getCurrentEntity()) && !altPressed && !this.isPickingTarget()) {
+            this.lastPickMouseX = Integer.MIN_VALUE;
+         } else if (this.needsRepick(context, altPressed)) {
+            BBSProfiler.count(BBSProfiler.Section.STENCIL_PASS);
+            BBSProfiler.begin(BBSProfiler.Timer.STENCIL_PASS);
+            this.ensureFramebuffer();
+            Gizmo.INSTANCE.setViewportHeight((float)viewport.h);
+            boolean isPlaying = this.controller.isPlaying();
+            Texture mainTexture = this.stencil.getFramebuffer().getMainTexture();
+            this.stencilMap.setup();
+            this.stencil.apply();
+            if (this.isPickingTarget()) {
+               this.stencilMap.setIncrement(true);
+
+               for (Replay replay : this.controller.panel.getData().replays.getList()) {
+                  IEntity replayEntity = this.controller.getEntities().get(replay.getId());
+                  if (replayEntity != null && !replay.getId().equals(this.excludedReplay)) {
+                     FilmEntityRenderer.renderEntity(
+                        FilmControllerContext.instance
+                           .setup(this.controller.getEntities(), replayEntity, replay, renderContext)
+                           .transition(isPlaying ? renderContext.tickCounter().method_60637(false) : 0.0F)
+                           .stencil(this.stencilMap)
+                           .relative(replay.relative.get())
+                     );
+                  }
+               }
+            } else if (altPressed) {
+               List<Replay> replays = this.controller.panel.getData().replays.getList();
+               int selectedReplayIndex = this.controller.getCurrentReplayIndex();
+               FilmTarget target = this.controller.getEditTarget();
+
+               for (int i = 0; i < replays.size(); i++) {
+                  Replay replayx = replays.get(i);
+                  IEntity replayEntity = this.controller.getEntities().get(replayx.getId());
+                  if (replayEntity != null) {
+                     FilmControllerContext filmContext = FilmControllerContext.instance
+                        .setup(this.controller.getEntities(), replayEntity, replayx, renderContext)
+                        .transition(isPlaying ? renderContext.tickCounter().method_60637(false) : 0.0F)
+                        .stencil(this.stencilMap)
+                        .relative(replayx.relative.get());
+                     if (i == selectedReplayIndex) {
+                        this.stencilMap.objectIndex = replays.size() + 20;
+                        this.stencilMap.setIncrement(true);
+                        filmContext.gizmoTarget(target)
+                           .gizmoView(new Matrix4f(RenderSystem.getModelViewMatrix()).mul(renderContext.matrixStack().method_23760().method_23761()));
+                     } else {
+                        this.stencilMap.objectIndex = i + 20;
+                        this.stencilMap.setIncrement(false);
+                     }
+
+                     FilmEntityRenderer.renderEntity(filmContext);
+                  }
+               }
+            } else {
+               Replay replayx = this.controller.panel.replayEditor.getReplay();
+               this.stencilMap.setIncrement(true);
+               FilmEntityRenderer.renderEntity(
+                  FilmControllerContext.instance
+                     .setup(this.controller.getEntities(), entity, replayx, renderContext)
+                     .transition(isPlaying ? renderContext.tickCounter().method_60637(false) : 0.0F)
+                     .stencil(this.stencilMap)
+                     .relative(replayx.relative.get())
+                     .gizmoTarget(this.controller.getEditTarget())
+                     .gizmoView(new Matrix4f(RenderSystem.getModelViewMatrix()).mul(renderContext.matrixStack().method_23760().method_23761()))
+               );
+            }
+
+            int x = (int)((float)(context.mouseX - viewport.x) / (float)viewport.w * (float)mainTexture.width);
+            int y = (int)((1.0F - (float)(context.mouseY - viewport.y) / (float)viewport.h) * (float)mainTexture.height);
+            int radius = Math.round((float)(BBSSettings.gizmoHoverTolerance.get() * mainTexture.width) / (float)viewport.w);
+            this.stencil.pick(x, y, radius, 19);
+            this.stencil.unbind(this.stencilMap);
+            class_310.method_1551().method_1522().method_1235(true);
+            BBSProfiler.end(BBSProfiler.Timer.STENCIL_PASS);
+         }
+      } else {
+         this.stencil.clearPicking();
+         this.lastPickMouseX = Integer.MIN_VALUE;
+      }
+   }
+
+   private boolean needsRepick(UIContext context, boolean altPressed) {
+      this.framesSincePick++;
+      int cursor = this.controller.panel.getCursor();
+      int replayIndex = this.controller.getCurrentReplayIndex();
+      FilmTarget target = this.controller.getEditTarget();
+      int replayCount = this.controller.panel.getData().replays.getList().size();
+      boolean unchanged = !this.controller.isPlaying()
+         && this.framesSincePick < 15
+         && context.mouseX == this.lastPickMouseX
+         && context.mouseY == this.lastPickMouseY
+         && altPressed == this.lastPickAlt
+         && cursor == this.lastPickCursor
+         && replayIndex == this.lastPickReplayIndex
+         && target.equals(this.lastPickTarget)
+         && replayCount == this.lastPickReplayCount
+         && this.controller.panel.lastView.equals(this.lastPickView)
+         && this.controller.panel.lastProjection.equals(this.lastPickProjection);
+      if (unchanged) {
+         return false;
+      } else {
+         this.framesSincePick = 0;
+         this.lastPickMouseX = context.mouseX;
+         this.lastPickMouseY = context.mouseY;
+         this.lastPickAlt = altPressed;
+         this.lastPickCursor = cursor;
+         this.lastPickReplayIndex = replayIndex;
+         this.lastPickTarget = target;
+         this.lastPickReplayCount = replayCount;
+         this.lastPickView.set(this.controller.panel.lastView);
+         this.lastPickProjection.set(this.controller.panel.lastProjection);
+         return true;
+      }
+   }
+
+   private void ensureFramebuffer() {
+      this.stencil.setup(Link.bbs("stencil_film"));
+      Texture mainTexture = this.stencil.getFramebuffer().getMainTexture();
+      int w = BBSRendering.getVideoWidth();
+      int h = BBSRendering.getVideoHeight();
+      if (mainTexture.width != w || mainTexture.height != h) {
+         this.stencil.resizeGUI(w, h);
+      }
+   }
+}

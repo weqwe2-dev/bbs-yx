@@ -1,0 +1,48 @@
+package mchorse.bbs_mod.camera;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+
+public class CameraUtils {
+   public static Vector3f getMouseDirection(Matrix4f projection, Matrix4f view, int mx, int my, int vx, int vy, int vw, int vh) {
+      mx -= vx;
+      my -= vy;
+      float w2 = (float)vw / 2.0F;
+      float h2 = (float)vh / 2.0F;
+      float x = ((float)mx - w2) / w2;
+      float y = ((float)(-my) + h2) / h2;
+      return getMouseDirection(projection, view, x, y);
+   }
+
+   public static Vector3f getMouseDirection(Matrix4f projection, Matrix4f view, float mx, float my) {
+      Matrix4f matrix4f = new Matrix4f(projection);
+      matrix4f.mul(view);
+      matrix4f.invert();
+      Vector4f forward = new Vector4f(mx, my, 0.0F, 1.0F);
+      matrix4f.transform(forward);
+      return new Vector3f(forward.x, forward.y, forward.z);
+   }
+
+   public static Vector3f getMouseRay(Matrix4f projection, Matrix4f view, int mx, int my, int vx, int vy, int vw, int vh, Vector3f originOffset) {
+      mx -= vx;
+      my -= vy;
+      float w2 = (float)vw / 2.0F;
+      float h2 = (float)vh / 2.0F;
+      return getMouseRay(projection, view, ((float)mx - w2) / w2, ((float)(-my) + h2) / h2, originOffset);
+   }
+
+   public static Vector3f getMouseRay(Matrix4f projection, Matrix4f view, float ndcX, float ndcY, Vector3f originOffset) {
+      Matrix4f inverse = new Matrix4f(projection).mul(view).invert();
+      Vector4f near = new Vector4f(ndcX, ndcY, -1.0F, 1.0F);
+      Vector4f far = new Vector4f(ndcX, ndcY, 1.0F, 1.0F);
+      inverse.transform(near);
+      near.div(near.w);
+      inverse.transform(far);
+      far.div(far.w);
+      Vector3f direction = new Vector3f(far.x - near.x, far.y - near.y, far.z - near.z).normalize();
+      originOffset.set(near.x, near.y, near.z);
+      originOffset.fma(-originOffset.dot(direction), direction);
+      return direction;
+   }
+}

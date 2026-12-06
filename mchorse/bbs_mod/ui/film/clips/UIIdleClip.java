@@ -1,0 +1,41 @@
+package mchorse.bbs_mod.ui.film.clips;
+
+import mchorse.bbs_mod.camera.clips.overwrite.IdleClip;
+import mchorse.bbs_mod.camera.data.Position;
+import mchorse.bbs_mod.ui.film.IUIClipsDelegate;
+import mchorse.bbs_mod.ui.film.clips.modules.UIAngleModule;
+import mchorse.bbs_mod.ui.film.clips.modules.UIPointModule;
+import mchorse.bbs_mod.ui.film.utils.UICameraUtils;
+import mchorse.bbs_mod.ui.framework.elements.IUIElement;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIIdleClip extends UIClip<IdleClip> {
+   public UIPointModule point;
+   public UIAngleModule angle;
+
+   public UIIdleClip(IdleClip clip, IUIClipsDelegate editor) {
+      super(clip, editor);
+   }
+
+   @Override
+   protected void registerUI() {
+      super.registerUI();
+      this.point = (UIPointModule)this.bind(new UIPointModule(this.editor), () -> this.point.fill(this.clip.position.getPoint()));
+      this.angle = (UIAngleModule)this.bind(new UIAngleModule(this.editor), () -> this.angle.fill(this.clip.position.getAngle()));
+   }
+
+   @Override
+   protected void registerPanels() {
+      super.registerPanels();
+      this.panels.add(new IUIElement[]{this.point, this.angle});
+      this.panels.context(menu -> UICameraUtils.positionContextMenu(menu, this.editor, this.clip.position));
+   }
+
+   @Override
+   public void editClip(Position position) {
+      this.clip.position.set(position);
+      super.editClip(position);
+   }
+}

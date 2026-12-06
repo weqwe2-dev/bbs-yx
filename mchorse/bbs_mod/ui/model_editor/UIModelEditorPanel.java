@@ -1,0 +1,587 @@
+package mchorse.bbs_mod.ui.model_editor;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
+import mchorse.bbs_mod.BBSMod;
+import mchorse.bbs_mod.BBSModClient;
+import mchorse.bbs_mod.BBSSettings;
+import mchorse.bbs_mod.cubic.ModelInstance;
+import mchorse.bbs_mod.cubic.data.animation.Animation;
+import mchorse.bbs_mod.cubic.data.animation.AnimationPart;
+import mchorse.bbs_mod.cubic.data.model.Model;
+import mchorse.bbs_mod.cubic.data.model.ModelGroup;
+import mchorse.bbs_mod.cubic.model.config.ModelConfig;
+import mchorse.bbs_mod.data.types.MapType;
+import mchorse.bbs_mod.forms.FormUtilsClient;
+import mchorse.bbs_mod.forms.forms.ModelForm;
+import mchorse.bbs_mod.forms.renderers.ModelFormRenderer;
+import mchorse.bbs_mod.graphics.window.Window;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.ui.ContentType;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.dashboard.UIDashboard;
+import mchorse.bbs_mod.ui.dashboard.panels.UIDataDashboardPanel;
+import mchorse.bbs_mod.ui.dashboard.panels.overlay.UICRUDOverlayPanel;
+import mchorse.bbs_mod.ui.film.utils.undo.UIUndoHistoryOverlay;
+import mchorse.bbs_mod.ui.forms.editors.UIFormUndoHandler;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIIcon;
+import mchorse.bbs_mod.ui.framework.elements.overlay.UIOverlay;
+import mchorse.bbs_mod.ui.framework.elements.utils.UISplitter;
+import mchorse.bbs_mod.ui.framework.elements.utils.UIUndoKeys;
+import mchorse.bbs_mod.ui.onboarding.TourAnchors;
+import mchorse.bbs_mod.ui.utils.UIUtils;
+import mchorse.bbs_mod.ui.utils.icons.Icon;
+import mchorse.bbs_mod.ui.utils.icons.Icons;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.colors.Colors;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_310;
+
+@Environment(EnvType.CLIENT)
+public class UIModelEditorPanel extends UIDataDashboardPanel<ModelConfig> {
+   private static final UIModelEditorPanel.Editor[] EDITORS = UIModelEditorPanel.Editor.values();
+   private static UIModelEditorPanel.Editor lastEditor = UIModelEditorPanel.Editor.CONFIG;
+   public UIElement pane;
+   public UIModelEditorRenderer renderer;
+   public UISplitter splitter;
+   private final UIElement[] editors = new UIElement[EDITORS.length];
+   private final UIIcon[] editorIcons = new UIIcon[EDITORS.length];
+   private UIModelConfigEditor configEditor;
+   private UIModelGeometryEditor modelEditor;
+   private boolean modelDirty;
+   private final List<String[]> renames = new ArrayList<>();
+   private final ModelForm form = new ModelForm();
+   private String pendingId;
+   private ModelInstance bound;
+   private UIElement miniPreview;
+   private UIElement uvPane;
+   public UISplitter uvSplitter;
+   private UIIcon folderIcon;
+   private UIIcon historyIcon;
+   private UIIcon animationIcon;
+   private UIFormUndoHandler undoHandler;
+   private final Set<ModelConfig> hookedConfigs = Collections.newSetFromMap(new IdentityHashMap<>());
+   private boolean preserveUndo;
+
+   public UIModelEditorPanel(UIDashboard dashboard) {
+      super(dashboard);
+      this.pane = new UIElement();
+      this.uvPane = new UIElement();
+      TourAnchors.register("model_editor.preview", () -> this.renderer);
+      TourAnchors.register("model_editor.settings", () -> this.pane);
+      TourAnchors.register(
+         "model_editor.editors",
+         () -> this.editorIcons[UIModelEditorPanel.Editor.CONFIG.ordinal()],
+         () -> this.editorIcons[UIModelEditorPanel.Editor.MODEL.ordinal()]
+      );
+      this.renderer = new UIModelEditorRenderer()
+         .target(this::shownTarget)
+         .onPick(this::selectPick)
+         .outlines(() -> lastEditor == UIModelEditorPanel.Editor.MODEL ? this.modelEditor.outlines() : List.of());
+      this.renderer.form = this.form;
+      this.uvSplitter = new UISplitter("model_editor.uv_split", false, 200.0F);
+      this.uvSplitter.measure(this.editor).range(160.0F, () -> (float)(this.editor.area.w - this.splitter.getPixels() - 160)).onChange(() -> {
+         this.layoutPanes();
+         this.resize();
+      });
+      this.splitter = new UISplitter("model_editor.split", false, 220.0F).fromEnd();
+      this.splitter.measure(this.editor).range(160.0F, () -> (float)(this.editor.area.w - 160)).onChange(() -> {
+         this.layoutPanes();
+         this.resize();
+      });
+      this.createEditors();
+      this.layoutPanes();
+      this.miniPreview = new UIElement() {
+         @Override
+         public void render(UIContext context) {
+            int x1 = this.area.x;
+            int y1 = this.area.y;
+            int x2 = this.area.ex();
+            int y2 = this.area.ey();
+            context.batcher.box((float)x1, (float)y1, (float)x2, (float)y2, BBSSettings.deepSurface());
+            FormUtilsClient.renderUI(UIModelEditorPanel.this.form, context, x1, y1, x2, y2);
+            context.batcher.outline((float)x1, (float)y1, (float)x2, (float)y2, Colors.setA(-1, 0.2F));
+            super.render(context);
+         }
+
+         @Override
+         public boolean subMouseClicked(UIContext context) {
+            return this.area.isInside(context);
+         }
+      };
+      this.miniPreview.relative(this.renderer).x(1.0F, -6).y(6).wh(64, 64).anchor(1.0F, 0.0F);
+      this.renderer.add(this.miniPreview);
+      this.uvPane.add(this.modelEditor.uvPanel().full(this.uvPane));
+      this.editor.add(this.uvPane, this.pane, this.renderer, this.splitter, this.uvSplitter);
+      this.showEditor(lastEditor);
+      this.syncPreview();
+      this.openOverlay.tooltip(UIKeys.FORMS_EDITOR_MODEL_PICK_MODEL);
+      this.folderIcon = new UIIcon(Icons.FOLDER, b -> this.openModelFolder());
+      this.folderIcon.tooltip(UIKeys.FORMS_CATEGORIES_CONTEXT_OPEN_MODEL_FOLDER);
+      this.historyIcon = new UIIcon(Icons.UNDO, b -> this.openHistory());
+      this.historyIcon.tooltip(UIKeys.MODEL_EDITOR_OPEN_HISTORY);
+      this.animationIcon = new UIIcon(Icons.PLAY, b -> this.openAnimations());
+      this.animationIcon.tooltip(UIKeys.MODEL_EDITOR_ANIMATION_PLAY);
+
+      for (UIModelEditorPanel.Editor pick : EDITORS) {
+         UIIcon icon = new UIIcon(pick.icon, b -> this.openEditor(pick));
+         IKey label = pick.label;
+         if (pick == UIModelEditorPanel.Editor.MODEL) {
+            label = () -> (this.isModelEditable() ? pick.label : UIKeys.MODEL_EDITOR_OPEN_MODEL_EDITOR_UNAVAILABLE).get();
+         }
+
+         icon.tooltip(label);
+         this.editorIcons[pick.ordinal()] = icon;
+         this.actions().editor(icon, () -> lastEditor == pick);
+      }
+
+      this.actions().action(this.folderIcon).action(this.historyIcon).action(this.animationIcon);
+      this.mountLanding();
+      this.add(new UIUndoKeys(this::undo, this::redo).full(this));
+      this.registerKeybinds();
+      this.fill(null);
+   }
+
+   private void createEditors() {
+      this.configEditor = new UIModelConfigEditor(this);
+      this.modelEditor = new UIModelGeometryEditor(this);
+      this.editors[UIModelEditorPanel.Editor.CONFIG.ordinal()] = this.configEditor;
+      this.editors[UIModelEditorPanel.Editor.MODEL.ordinal()] = this.modelEditor;
+
+      for (UIModelEditorPanel.Editor pick : EDITORS) {
+         UIElement element = this.editorPane(pick);
+         element.full(this.pane);
+         this.pane.add(element);
+      }
+   }
+
+   private UIElement editorPane(UIModelEditorPanel.Editor editor) {
+      return this.editors[editor.ordinal()];
+   }
+
+   private void openEditor(UIModelEditorPanel.Editor editor) {
+      this.showEditor(editor);
+      this.refreshPreview();
+   }
+
+   private void showEditor(UIModelEditorPanel.Editor editor) {
+      lastEditor = editor;
+
+      for (UIModelEditorPanel.Editor pick : EDITORS) {
+         this.editorPane(pick).setVisible(pick == editor);
+      }
+   }
+
+   private void cycleEditor() {
+      this.openEditor(EDITORS[MathUtils.cycler(lastEditor.ordinal() + (Window.isShiftPressed() ? -1 : 1), 0, EDITORS.length - 1)]);
+      UIUtils.playClick();
+   }
+
+   public void syncPreview() {
+      this.miniPreview.setVisible(lastEditor != UIModelEditorPanel.Editor.MODEL);
+      this.uvPane.setVisible(lastEditor == UIModelEditorPanel.Editor.MODEL);
+      this.layoutPanes();
+      ModelFormRenderer renderer = this.formRenderer();
+      if (renderer != null) {
+         renderer.setRest(lastEditor == UIModelEditorPanel.Editor.MODEL);
+      }
+
+      this.renderer.setCubePicking(lastEditor == UIModelEditorPanel.Editor.MODEL);
+      if (lastEditor == UIModelEditorPanel.Editor.CONFIG) {
+         this.configEditor.applyPreview();
+      } else {
+         this.renderer.setProceduralPreview(-1);
+         this.renderer.setFirstPerson(false);
+         this.renderer.setEquipment(false, false);
+         this.renderer.getEntity().setSneaking(false);
+      }
+   }
+
+   public void refreshPreview() {
+      this.syncPreview();
+      this.layoutPanes();
+      this.resize();
+   }
+
+   public ModelInstance getInstance() {
+      return this.bound;
+   }
+
+   private ModelSlotTarget shownTarget() {
+      return lastEditor == UIModelEditorPanel.Editor.CONFIG ? this.configEditor.shownTarget() : this.modelEditor.shownTarget();
+   }
+
+   private boolean selectPick(String bone, int cube) {
+      return lastEditor == UIModelEditorPanel.Editor.CONFIG ? this.configEditor.selectBone(bone) : this.modelEditor.selectPick(bone, cube);
+   }
+
+   private boolean isModelEditable() {
+      return this.bound != null && this.bound.isEditable();
+   }
+
+   private void layoutPanes() {
+      int splitWidth = this.splitter.getPixels();
+      int uvWidth = this.uvPane.isVisible() ? this.uvSplitter.getPixels() : 0;
+      this.pane.relative(this.editor).x(1.0F, -splitWidth).y(0).w(splitWidth).h(1.0F);
+      this.splitter.relative(this.editor).x(1.0F, -splitWidth).y(0.5F).w(6).h(40).anchor(0.5F, 0.5F);
+      this.uvPane.relative(this.editor).x(0).y(0).w(uvWidth).h(1.0F);
+      this.uvSplitter.relative(this.editor).x(uvWidth).y(0.5F).w(6).h(40).anchor(0.5F, 0.5F);
+      this.uvSplitter.setVisible(uvWidth > 0);
+      if (!this.renderer.isFirstPerson()) {
+         this.renderer.relative(this.editor).x(uvWidth).y(0).w(1.0F, -splitWidth - uvWidth).h(1.0F);
+      } else {
+         class_310 mc = class_310.method_1551();
+         float aspect = (float)mc.method_22683().method_4489() / (float)Math.max(1, mc.method_22683().method_4506());
+         int roomW = Math.max(1, this.editor.area.w - splitWidth - uvWidth);
+         int roomH = Math.max(1, this.editor.area.h);
+         int w = roomW;
+         int h = Math.round((float)roomW / aspect);
+         if (h > roomH) {
+            h = roomH;
+            w = Math.round((float)roomH * aspect);
+         }
+
+         this.renderer.relative(this.editor).x(uvWidth + (roomW - w) / 2).y((roomH - h) / 2).w(w).h(h);
+      }
+   }
+
+   @Override
+   public void resize() {
+      super.resize();
+      if (this.renderer.isFirstPerson()) {
+         this.layoutPanes();
+         this.renderer.resize();
+      }
+   }
+
+   private void registerKeybinds() {
+      IKey category = UIKeys.MODEL_EDITOR_TITLE;
+      Supplier<Boolean> open = () -> this.data != null;
+      this.keys().register(Keys.FILM_CONTROLLER_CYCLE_EDITORS, this::cycleEditor).active(open).category(category);
+      this.keys().register(Keys.MODEL_EDITOR_FIND_BONE, this::findBone).active(open).category(category);
+      this.keys().register(Keys.MODEL_EDITOR_OPEN_HISTORY, this::openHistory).active(open).category(category);
+   }
+
+   private void findBone() {
+      this.showEditor(UIModelEditorPanel.Editor.CONFIG);
+      this.configEditor.findBone();
+   }
+
+   @Override
+   public void render(UIContext context) {
+      context.batcher.box((float)this.area.x, (float)this.area.y, (float)this.area.ex(), (float)this.area.ey(), BBSSettings.deepSurface());
+      BBSSettings.lightInputs = true;
+
+      try {
+         super.render(context);
+      } finally {
+         BBSSettings.lightInputs = false;
+      }
+   }
+
+   @Override
+   public ContentType getType() {
+      return ContentType.MODELS;
+   }
+
+   @Override
+   public Icon getTabIcon(String id) {
+      return id == null ? Icons.SEARCH : Icons.POSE;
+   }
+
+   @Override
+   public IKey getTitle() {
+      return UIKeys.MODEL_EDITOR_TITLE;
+   }
+
+   @Override
+   public IKey getListLabel() {
+      return UIKeys.MODEL_EDITOR_LANDING_LIST;
+   }
+
+   @Override
+   public IKey getCreateLabel() {
+      return UIKeys.MODEL_EDITOR_LANDING_NEW;
+   }
+
+   @Override
+   public void requestData(String id) {
+      this.pendingId = id;
+      this.tryLoadPending();
+   }
+
+   @Override
+   public void update() {
+      super.update();
+      this.tryLoadPending();
+      this.checkReload();
+      if (this.undoHandler != null) {
+         this.undoHandler.submitUndo();
+      }
+   }
+
+   private void checkReload() {
+      if (this.data != null && this.bound != null && this.pendingId == null) {
+         String id = this.form.model.get();
+         if (id != null && !id.isEmpty()) {
+            ModelInstance instance = BBSModClient.getModels().getModel(id);
+            if (instance != null && instance != this.bound) {
+               this.preserveUndo = true;
+               this.hookedConfigs.remove(this.data);
+               this.bound = instance;
+               this.fill(instance.config);
+            }
+         }
+      }
+   }
+
+   private void tryLoadPending() {
+      if (this.pendingId != null) {
+         ModelInstance instance = BBSModClient.getModels().getModel(this.pendingId);
+         if (instance != null) {
+            this.bound = instance;
+            this.form.model.set(this.pendingId);
+            this.pendingId = null;
+            this.fill(instance.config);
+         }
+      }
+   }
+
+   @Override
+   protected UICRUDOverlayPanel createOverlayPanel() {
+      return new UIModelOverlayPanel(this.getTitle(), this, this::pickData);
+   }
+
+   protected void fillData(ModelConfig data) {
+      if (data == null) {
+         this.bound = null;
+      }
+
+      this.setupUndo(data);
+      this.fillEditors();
+      this.modelDirty = false;
+      this.renames.clear();
+      boolean open = data != null;
+      boolean editable = this.isModelEditable();
+      if (open && !editable && lastEditor == UIModelEditorPanel.Editor.MODEL) {
+         this.openEditor(UIModelEditorPanel.Editor.CONFIG);
+      }
+
+      for (UIModelEditorPanel.Editor pick : EDITORS) {
+         this.editorIcons[pick.ordinal()].setEnabled(open && (pick != UIModelEditorPanel.Editor.MODEL || editable));
+      }
+
+      for (UIIcon icon : new UIIcon[]{this.folderIcon, this.historyIcon, this.animationIcon}) {
+         if (icon != null) {
+            icon.setEnabled(open);
+         }
+      }
+   }
+
+   private void fillEditors() {
+      this.configEditor.fill(this.data);
+      this.modelEditor.fill(this.bound);
+   }
+
+   @Override
+   public void forceSave() {
+      super.forceSave();
+      if (this.modelDirty && this.bound != null && BBSModClient.getModels().saveModel(this.bound, this.renames)) {
+         this.modelDirty = false;
+         this.renames.clear();
+      }
+   }
+
+   public void modelStructureChanged() {
+      if (this.bound != null && this.bound.getModel() instanceof Model model) {
+         model.initialize();
+      }
+
+      this.refresh();
+      this.fillEditors();
+   }
+
+   public void renameBone(String from, String to) {
+      if (this.bound != null && this.bound.getModel() instanceof Model model) {
+         ModelGroup group = model.getGroup(from);
+         if (group != null) {
+            group.id = to;
+            model.initialize();
+            this.data.renameBone(from, to);
+            this.renameAnimations(from, to);
+         }
+      }
+   }
+
+   public void markModelEdited() {
+      this.modelDirty = true;
+   }
+
+   public void pushModelEdit(ModelEditUndo undo) {
+      if (this.undoHandler != null) {
+         this.undoHandler.getUndoManager().pushUndo(undo);
+      }
+
+      this.markModelEdited();
+   }
+
+   public void closeModelEdit() {
+      if (this.undoHandler != null) {
+         this.undoHandler.getUndoManager().markLastUndoNoMerging();
+      }
+   }
+
+   public void restoreModel(MapType model, MapType config) {
+      if (this.bound != null && this.bound.getModel() instanceof Model live) {
+         live.reload(model);
+      }
+
+      if (config != null && this.data != null) {
+         this.data.fromData(config);
+         this.data.rebuild();
+      }
+
+      this.markModelEdited();
+   }
+
+   public void renameAnimations(String from, String to) {
+      if (this.bound != null) {
+         for (Animation animation : this.bound.animations.getAll()) {
+            AnimationPart part = animation.parts.remove(from);
+            if (part != null) {
+               animation.parts.put(to, part);
+            }
+         }
+
+         this.renames.add(new String[]{from, to});
+         this.markModelEdited();
+      }
+   }
+
+   private void openHistory() {
+      if (this.data != null && this.undoHandler != null) {
+         UIOverlay.addOverlay(
+            this.getContext(),
+            new UIUndoHistoryOverlay(UIKeys.MODEL_EDITOR_HISTORY_TITLE, this.undoHandler.getUndoManager(), () -> this.data, this::afterUndo),
+            200,
+            0.6F
+         );
+      }
+   }
+
+   private void setupUndo(ModelConfig data) {
+      if (data != null) {
+         if (this.undoHandler == null) {
+            this.undoHandler = new UIFormUndoHandler(this);
+         } else if (!this.preserveUndo) {
+            this.undoHandler.reset();
+         }
+
+         this.preserveUndo = false;
+         if (this.hookedConfigs.add(data)) {
+            data.preCallback(this.undoHandler::handlePreValues);
+         }
+      }
+   }
+
+   public void undo() {
+      if (this.data != null && this.undoHandler != null && this.undoHandler.getUndoManager().undo(this.data)) {
+         this.afterUndo();
+         UIUtils.playClick();
+      }
+   }
+
+   public void redo() {
+      if (this.data != null && this.undoHandler != null && this.undoHandler.getUndoManager().redo(this.data)) {
+         this.afterUndo();
+         UIUtils.playClick();
+      }
+   }
+
+   private void afterUndo() {
+      this.data.rebuild();
+      this.refresh();
+      this.fillEditors();
+   }
+
+   private void openModelFolder() {
+      String id = this.form.model.get();
+      if (id != null && !id.isEmpty()) {
+         UIUtils.openFolder(BBSMod.getAssetsPath("models/" + id + "/"));
+      }
+   }
+
+   private void openAnimations() {
+      if (this.bound != null) {
+         List<String> names = new ArrayList<>();
+         if (this.bound.animations != null) {
+            for (Animation animation : this.bound.animations.getAll()) {
+               names.add(animation.id);
+            }
+         }
+
+         names.sort(String::compareToIgnoreCase);
+         this.getContext().replaceContextMenu(menu -> {
+            if (names.isEmpty()) {
+               menu.action(Icons.NONE, UIKeys.MODEL_EDITOR_ANIMATION_NONE, () -> {
+               });
+            }
+
+            for (String name : names) {
+               menu.action(Icons.PLAY, IKey.raw(name), () -> this.playAnimation(name));
+            }
+
+            menu.action(Icons.REFRESH, UIKeys.MODEL_EDITOR_ANIMATION_RESET, this::resetAnimator);
+         });
+      }
+   }
+
+   private void playAnimation(String name) {
+      ModelFormRenderer renderer = this.formRenderer();
+      if (renderer != null && renderer.getAnimator() != null) {
+         renderer.getAnimator().playAnimation(name);
+      }
+   }
+
+   private ModelFormRenderer formRenderer() {
+      return FormUtilsClient.getRenderer(this.form) instanceof ModelFormRenderer renderer ? renderer : null;
+   }
+
+   public void refresh() {
+      if (this.bound != null) {
+         this.bound.invalidateWelds();
+         this.bound.delete();
+         this.bound.setup();
+         this.resetAnimator();
+      }
+   }
+
+   private void resetAnimator() {
+      ModelFormRenderer renderer = this.formRenderer();
+      if (renderer != null) {
+         renderer.resetAnimator();
+      }
+   }
+
+   @Environment(EnvType.CLIENT)
+   public static enum Editor {
+      CONFIG(Icons.GEAR, UIKeys.MODEL_EDITOR_OPEN_CONFIG_EDITOR),
+      MODEL(Icons.POSE, UIKeys.MODEL_EDITOR_OPEN_MODEL_EDITOR);
+
+      public final Icon icon;
+      public final IKey label;
+
+      private Editor(Icon icon, IKey label) {
+         this.icon = icon;
+         this.label = label;
+      }
+   }
+}

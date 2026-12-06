@@ -1,0 +1,23 @@
+package mchorse.bbs_mod.ui.framework.elements.input.keyframes.factories;
+
+import mchorse.bbs_mod.ui.framework.elements.input.keyframes.UIKeyframes;
+import mchorse.bbs_mod.utils.keyframes.Keyframe;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIIntegerKeyframeFactory extends UINumericKeyframeFactory<Integer> {
+   public UIIntegerKeyframeFactory(Keyframe<Integer> keyframe, UIKeyframes editor) {
+      super(keyframe, editor);
+      this.value.integer();
+   }
+
+   protected double getNumericValue(Integer value) {
+      return (double)value.intValue();
+   }
+
+   @Override
+   protected void setKeyframeValue(Keyframe<Integer> keyframe, double value) {
+      keyframe.setValue((int)value);
+   }
+}

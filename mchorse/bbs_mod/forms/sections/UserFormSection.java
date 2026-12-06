@@ -1,0 +1,158 @@
+package mchorse.bbs_mod.forms.sections;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import mchorse.bbs_mod.BBSMod;
+import mchorse.bbs_mod.data.DataToString;
+import mchorse.bbs_mod.data.types.MapType;
+import mchorse.bbs_mod.forms.FormCategories;
+import mchorse.bbs_mod.forms.categories.FormCategory;
+import mchorse.bbs_mod.forms.categories.RecentFormCategory;
+import mchorse.bbs_mod.forms.categories.UserFormCategory;
+import mchorse.bbs_mod.l10n.keys.IKey;
+import mchorse.bbs_mod.utils.IOUtils;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UserFormSection extends FormSection {
+   public List<UserFormCategory> categories = new ArrayList<>();
+   private final Set<UserFormCategory> dirty = new LinkedHashSet<>();
+   private final ExecutorService writer = Executors.newSingleThreadExecutor(runnable -> {
+      Thread thread = new Thread(runnable, "BBS user form categories writer");
+      thread.setDaemon(true);
+      return thread;
+   });
+
+   public static File getUserCategoriesFile(int index) {
+      return BBSMod.getSettingsPath("forms/" + index + ".json");
+   }
+
+   public UserFormSection(FormCategories parent) {
+      super(parent);
+   }
+
+   @Override
+   public void initiate() {
+      this.categories.clear();
+      File folder = getUserCategoriesFile(0).getParentFile();
+      if (folder.isDirectory()) {
+         this.loadNewCategories();
+      }
+   }
+
+   private void loadNewCategories() {
+      for (int i = 0; i < 420; i++) {
+         File file = getUserCategoriesFile(i);
+         if (!file.isFile()) {
+            break;
+         }
+
+         try {
+            MapType data = (MapType)DataToString.read(file);
+            String id = data.has("id") ? data.getString("id") : UUID.randomUUID().toString();
+            UserFormCategory category = new UserFormCategory(IKey.EMPTY, this.parent.preferences.visible(id), this);
+            category.fromData(data);
+            this.categories.add(category);
+         } catch (Exception var6) {
+            System.err.println("Failed to load user form category: " + file.getAbsolutePath());
+            var6.printStackTrace();
+         }
+      }
+   }
+
+   @Override
+   public List<FormCategory> getCategories() {
+      List<FormCategory> categoryList = new ArrayList<>();
+
+      for (UserFormCategory category : this.categories) {
+         categoryList.add(category);
+      }
+
+      return categoryList;
+   }
+
+   public void writeUserCategories() {
+      this.dirty.addAll(this.categories);
+   }
+
+   public void writeUserCategories(UserFormCategory formCategory) {
+      if (formCategory != null) {
+         this.dirty.add(formCategory);
+      }
+   }
+
+   public void flush() {
+      if (!this.dirty.isEmpty()) {
+         for (UserFormCategory category : this.dirty) {
+            int index = this.categories.indexOf(category);
+            if (index != -1) {
+               File file = getUserCategoriesFile(index);
+               String text = DataToString.toString(category.toData(), true);
+               this.writer.submit(() -> {
+                  file.getParentFile().mkdirs();
+
+                  try {
+                     IOUtils.writeText(file, text);
+                  } catch (IOException var3x) {
+                     System.err.println("Failed to save user category: " + file.getAbsolutePath());
+                     var3x.printStackTrace();
+                  }
+               });
+            }
+         }
+
+         this.dirty.clear();
+      }
+   }
+
+   public void addUserCategory(UserFormCategory category) {
+      int index = 0;
+
+      for (FormCategory formCat : this.categories) {
+         if (!(formCat instanceof RecentFormCategory) && !(formCat instanceof UserFormCategory)) {
+            break;
+         }
+
+         index++;
+      }
+
+      this.categories.add(index, category);
+      this.parent.markDirty();
+      this.writeUserCategories();
+   }
+
+   public void moveUserCategory(UserFormCategory category, int to) {
+      int from = this.categories.indexOf(category);
+      if (from != -1) {
+         this.categories.remove(from);
+         if (to > from) {
+            to--;
+         }
+
+         this.categories.add(Math.max(0, Math.min(to, this.categories.size())), category);
+         this.parent.markDirty();
+         this.writeUserCategories();
+      }
+   }
+
+   public void removeUserCategory(UserFormCategory category) {
+      File lastFile = getUserCategoriesFile(this.categories.size() - 1);
+      if (lastFile.isFile()) {
+         lastFile.delete();
+      }
+
+      this.categories.remove(category);
+      this.dirty.remove(category);
+      this.parent.markDirty();
+      this.parent.preferences.remove(category.visible.getId());
+      this.writeUserCategories();
+   }
+}

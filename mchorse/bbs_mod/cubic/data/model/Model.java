@@ -1,0 +1,382 @@
+package mchorse.bbs_mod.cubic.data.model;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.Map.Entry;
+import mchorse.bbs_mod.bobj.BOBJBone;
+import mchorse.bbs_mod.cubic.CubicModelAnimator;
+import mchorse.bbs_mod.cubic.IModel;
+import mchorse.bbs_mod.cubic.MolangHelper;
+import mchorse.bbs_mod.cubic.RigBone;
+import mchorse.bbs_mod.cubic.data.animation.Animation;
+import mchorse.bbs_mod.data.IMapSerializable;
+import mchorse.bbs_mod.data.types.ListType;
+import mchorse.bbs_mod.data.types.MapType;
+import mchorse.bbs_mod.forms.entities.IEntity;
+import mchorse.bbs_mod.math.molang.MolangParser;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.joml.Matrices;
+import mchorse.bbs_mod.utils.pose.Pose;
+import mchorse.bbs_mod.utils.pose.PoseTransform;
+import mchorse.bbs_mod.utils.pose.Transform;
+import org.joml.Vector3f;
+
+public class Model implements IMapSerializable, IModel {
+   public int textureWidth;
+   public int textureHeight;
+   public final MolangParser parser;
+   public List<ModelGroup> topGroups = new ArrayList<>();
+   private Map<String, ModelGroup> namedGroups = new HashMap<>();
+   private List<ModelGroup> orderedGroups = new ArrayList<>();
+   private Set<String> shapeKeys = new HashSet<>();
+   private int nextIndex;
+
+   public Model(MolangParser parser) {
+      this.parser = parser;
+   }
+
+   public void reload(MapType data) {
+      this.topGroups.clear();
+      this.fromData(data);
+      this.initialize();
+   }
+
+   public void initialize() {
+      this.nextIndex = 0;
+      this.namedGroups.clear();
+      this.orderedGroups.clear();
+      this.shapeKeys.clear();
+      this.fillGroups(this.topGroups, null);
+
+      for (ModelGroup orderedGroup : this.orderedGroups) {
+         for (ModelMesh mesh : orderedGroup.meshes) {
+            this.shapeKeys.addAll(mesh.data.keySet());
+         }
+      }
+   }
+
+   private void fillGroups(List<ModelGroup> groups, ModelGroup parent) {
+      for (ModelGroup group : groups) {
+         this.namedGroups.put(group.id, group);
+         this.orderedGroups.add(group);
+         group.parent = parent;
+         group.owner = this;
+         group.index = this.nextIndex++;
+         this.fillGroups(group.children, group);
+      }
+   }
+
+   public List<ModelGroup> getOrderedGroups() {
+      return this.orderedGroups;
+   }
+
+   @Override
+   public Collection<? extends RigBone> getRigBones() {
+      return this.orderedGroups;
+   }
+
+   @Override
+   public RigBone getBone(String name) {
+      return this.getGroup(name);
+   }
+
+   public ModelGroup getGroup(String id) {
+      return this.namedGroups.get(id);
+   }
+
+   public void refreshGeometry(Collection<ModelGroup> groups) {
+      for (ModelGroup group : groups) {
+         group.generateQuads(this.textureWidth, this.textureHeight);
+      }
+   }
+
+   public void regenerateQuads() {
+      this.refreshGeometry(this.orderedGroups);
+   }
+
+   public void setTextureSize(int width, int height) {
+      this.textureWidth = width;
+      this.textureHeight = height;
+      this.regenerateQuads();
+   }
+
+   public void shiftGroup(ModelGroup group, Vector3f delta) {
+      group.initial.translate.add(delta);
+      group.current.translate.add(delta);
+
+      for (ModelCube cube : group.cubes) {
+         cube.shift(delta);
+      }
+
+      for (ModelMesh mesh : group.meshes) {
+         for (Vector3f vertex : mesh.baseData.vertices) {
+            vertex.add(delta);
+         }
+
+         for (ModelData shapeKey : mesh.data.values()) {
+            for (Vector3f vertex : shapeKey.vertices) {
+               vertex.add(delta);
+            }
+         }
+      }
+
+      for (ModelGroup child : group.children) {
+         this.shiftGroup(child, delta);
+      }
+   }
+
+   public List<ModelGroup> collectSubtree(ModelGroup group, List<ModelGroup> out) {
+      out.add(group);
+
+      for (ModelGroup child : group.children) {
+         this.collectSubtree(child, out);
+      }
+
+      return out;
+   }
+
+   @Override
+   public Pose createPose() {
+      Pose pose = new Pose();
+
+      for (String key : this.getAllGroupKeys()) {
+         PoseTransform poseTransform = pose.getOrCreate(key);
+         ModelGroup group = this.getGroup(key);
+         poseTransform.copy(group.current);
+         poseTransform.translate.sub(group.initial.translate);
+         poseTransform.rotate.sub(group.initial.rotate);
+         poseTransform.rotate.x = MathUtils.toRad(poseTransform.rotate.x);
+         poseTransform.rotate.y = MathUtils.toRad(poseTransform.rotate.y);
+         poseTransform.rotate.z = MathUtils.toRad(poseTransform.rotate.z);
+      }
+
+      return pose;
+   }
+
+   @Override
+   public void resetPose() {
+      for (ModelGroup orderedGroup : this.orderedGroups) {
+         orderedGroup.reset();
+      }
+   }
+
+   @Override
+   public void snapshotChannels() {
+      for (ModelGroup orderedGroup : this.orderedGroups) {
+         orderedGroup.snapshotChannels();
+      }
+   }
+
+   @Override
+   public void restoreChannels() {
+      for (ModelGroup orderedGroup : this.orderedGroups) {
+         orderedGroup.restoreChannels();
+      }
+   }
+
+   @Override
+   public void applyPose(Pose pose) {
+      if (!pose.isEmpty()) {
+         for (Entry<String, PoseTransform> entry : pose.transforms.entrySet()) {
+            PoseTransform transform = entry.getValue();
+            ModelGroup group = this.getGroup(entry.getKey());
+            if (group != null) {
+               if (transform.fix > 0.0F) {
+                  group.current.lerp(group.initial, transform.fix);
+                  group.orient = null;
+               }
+
+               group.lighting = transform.lighting;
+               group.poseVisible = group.poseVisible & transform.visible;
+               group.color.copy(transform.color);
+               group.overlay.copy(transform.overlay);
+               group.current.translate.add(transform.translate);
+               group.current.scale.add(transform.scale).sub(1.0F, 1.0F, 1.0F);
+               if (transform.rotationMode == Transform.RotationMode.QUATERNION) {
+                  if (group.orient == null) {
+                     group.orient = Matrices.toLocalRotationZYXDegrees(group.current.rotate);
+                  }
+
+                  group.orient.mul(transform.createRotation());
+                  Vector3f euler = Matrices.toEulerZYXRadians(transform.quat, new Vector3f());
+                  group.current
+                     .rotate
+                     .add((float)Math.toDegrees((double)euler.x), (float)Math.toDegrees((double)euler.y), (float)Math.toDegrees((double)euler.z));
+               } else {
+                  group.current
+                     .rotate
+                     .add(
+                        (float)Math.toDegrees((double)transform.rotate.x),
+                        (float)Math.toDegrees((double)transform.rotate.y),
+                        (float)Math.toDegrees((double)transform.rotate.z)
+                     );
+                  group.composeOrient(
+                     Matrices.toQuaternionZYXDegrees(
+                        (float)Math.toDegrees((double)transform.rotate.x),
+                        (float)Math.toDegrees((double)transform.rotate.y),
+                        (float)Math.toDegrees((double)transform.rotate.z)
+                     )
+                  );
+               }
+            }
+         }
+      }
+   }
+
+   @Override
+   public Set<String> getShapeKeys() {
+      return this.shapeKeys;
+   }
+
+   @Override
+   public String getAnchor() {
+      return !this.topGroups.isEmpty() ? this.topGroups.get(0).id : "";
+   }
+
+   public Set<String> getAllGroupKeys() {
+      return this.namedGroups.keySet();
+   }
+
+   @Override
+   public Collection<String> getAllChildrenKeys(String key) {
+      ModelGroup group = this.namedGroups.get(key);
+      List<String> groups = new ArrayList<>();
+      this.collectChildrenKeys(group, groups);
+      return groups;
+   }
+
+   private void collectChildrenKeys(ModelGroup group, List<String> groups) {
+      for (ModelGroup child : group.children) {
+         groups.add(child.id);
+         this.collectChildrenKeys(child, groups);
+      }
+   }
+
+   @Override
+   public Collection<ModelGroup> getAllGroups() {
+      return this.namedGroups.values();
+   }
+
+   @Override
+   public Collection<BOBJBone> getAllBOBJBones() {
+      return Collections.emptyList();
+   }
+
+   @Override
+   public Collection<String> getAdjacentGroups(String groupName) {
+      ModelGroup group = this.getGroup(groupName);
+      List<ModelGroup> groups = group.parent != null ? group.parent.children : this.topGroups;
+      return groups.stream().map(g -> g.id).toList();
+   }
+
+   @Override
+   public Collection<String> getHierarchyGroups(String groupName) {
+      ModelGroup group = this.getGroup(groupName);
+
+      List<String> groups;
+      for (groups = new ArrayList<>(); group != null; group = group.parent) {
+         groups.add(group.id);
+      }
+
+      return groups;
+   }
+
+   @Override
+   public Collection<String> getRootGroupKeys() {
+      return this.topGroups.stream().map(g -> g.id).toList();
+   }
+
+   @Override
+   public Collection<String> getDirectChildrenKeys(String key) {
+      ModelGroup group = this.getGroup(key);
+      return group == null ? Collections.emptyList() : group.children.stream().map(g -> g.id).toList();
+   }
+
+   @Override
+   public String getParentGroupKey(String key) {
+      ModelGroup group = this.getGroup(key);
+      return group != null && group.parent != null ? group.parent.id : "";
+   }
+
+   @Override
+   public void apply(IEntity target, Animation action, float tick, float blend, float transition, boolean skipInitial) {
+      MolangHelper.setMolangVariables(this.parser, target, tick, transition);
+      CubicModelAnimator.animate(this, action, tick, blend, skipInitial);
+   }
+
+   @Override
+   public void postApply(IEntity target, Animation action, float tick, float transition) {
+      MolangHelper.setMolangVariables(this.parser, target, tick, transition);
+      CubicModelAnimator.postAnimate(this, action, tick);
+   }
+
+   public void fromData(MapType data) {
+      ListType texture = data.getList("texture");
+      this.textureWidth = texture.getInt(0);
+      this.textureHeight = texture.getInt(1);
+      MapType groups = data.getMap("groups");
+      Map<String, List<String>> hierarchy = new HashMap<>();
+      Map<String, ModelGroup> flatGroups = new HashMap<>();
+
+      for (String key : groups.keys()) {
+         MapType groupElement = groups.getMap(key);
+         ModelGroup group = new ModelGroup(key);
+         String parent = groupElement.has("parent") ? groupElement.getString("parent") : "";
+         List<String> list = hierarchy.computeIfAbsent(parent, k -> new ArrayList<>());
+         list.add(group.id);
+         group.fromData(groupElement);
+
+         for (ModelCube cube : group.cubes) {
+            cube.generateQuads(this.textureWidth, this.textureHeight);
+         }
+
+         flatGroups.put(group.id, group);
+      }
+
+      for (Entry<String, List<String>> entry : hierarchy.entrySet()) {
+         if (!entry.getKey().isEmpty()) {
+            ModelGroup group = flatGroups.get(entry.getKey());
+
+            for (String child : entry.getValue()) {
+               group.children.add(flatGroups.get(child));
+            }
+         }
+      }
+
+      List<String> topLevel = hierarchy.get("");
+      if (topLevel != null) {
+         for (String rootGroup : topLevel) {
+            this.topGroups.add(flatGroups.get(rootGroup));
+         }
+      }
+   }
+
+   @Override
+   public void toData(MapType data) {
+      ListType texture = new ListType();
+      texture.addInt(this.textureWidth);
+      texture.addInt(this.textureHeight);
+      MapType groups = new MapType(false);
+      this.writeGroups(this.topGroups, null, groups);
+      data.put("texture", texture);
+      data.put("groups", groups);
+   }
+
+   private void writeGroups(List<ModelGroup> list, ModelGroup parent, MapType groups) {
+      for (ModelGroup group : list) {
+         MapType groupData = group.toData();
+         if (parent != null) {
+            groupData.putString("parent", parent.id);
+         }
+
+         groups.put(group.id, groupData);
+         this.writeGroups(group.children, group, groups);
+      }
+   }
+}

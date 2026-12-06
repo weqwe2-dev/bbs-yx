@@ -1,0 +1,102 @@
+package mchorse.bbs_mod.resources;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+public class AssetProvider {
+   private Map<String, List<ISourcePack>> sourcePacks = new HashMap<>();
+
+   public void registerFirst(ISourcePack pack) {
+      this.sourcePacks.computeIfAbsent(pack.getPrefix(), k -> new ArrayList<>()).add(0, pack);
+   }
+
+   public void register(ISourcePack pack) {
+      this.sourcePacks.computeIfAbsent(pack.getPrefix(), k -> new ArrayList<>()).add(pack);
+   }
+
+   public Collection<String> getSourceKeys() {
+      return this.sourcePacks.keySet();
+   }
+
+   private List<ISourcePack> getPacks(String source) {
+      List<ISourcePack> sourcePacks = this.sourcePacks.get(source);
+      return sourcePacks == null ? Collections.emptyList() : sourcePacks;
+   }
+
+   public boolean hasAsset(Link link) {
+      if (link == null) {
+         return false;
+      } else {
+         for (ISourcePack pack : this.getPacks(link.source)) {
+            if (pack.hasAsset(link)) {
+               return true;
+            }
+         }
+
+         return false;
+      }
+   }
+
+   public InputStream getAsset(Link link) throws IOException {
+      for (ISourcePack pack : this.getPacks(link.source)) {
+         if (pack.hasAsset(link)) {
+            return pack.getAsset(link);
+         }
+      }
+
+      throw new FileNotFoundException("Asset " + link + " couldn't be found!");
+   }
+
+   public File getFile(Link link) {
+      if (link == null) {
+         return null;
+      } else {
+         for (ISourcePack pack : this.getPacks(link.source)) {
+            File file = pack.getFile(link);
+            if (file != null) {
+               return file;
+            }
+         }
+
+         return null;
+      }
+   }
+
+   public Link getLink(File file) {
+      for (List<ISourcePack> sourcePacks : this.sourcePacks.values()) {
+         for (ISourcePack sourcePack : sourcePacks) {
+            Link link = sourcePack.getLink(file);
+            if (link != null) {
+               return link;
+            }
+         }
+      }
+
+      return null;
+   }
+
+   public Collection<Link> getLinksFromPath(Link link) {
+      return this.getLinksFromPath(link, true);
+   }
+
+   public Collection<Link> getLinksFromPath(Link link, boolean recursive) {
+      Set<Link> links = new TreeSet<>(Comparator.comparing(Link::toString));
+
+      for (ISourcePack pack : this.getPacks(link.source)) {
+         pack.getLinksFromPath(links, link, recursive);
+      }
+
+      return links;
+   }
+}

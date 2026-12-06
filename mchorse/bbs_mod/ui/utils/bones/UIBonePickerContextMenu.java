@@ -1,0 +1,102 @@
+package mchorse.bbs_mod.ui.utils.bones;
+
+import java.util.Collection;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import mchorse.bbs_mod.cubic.IBoneHierarchy;
+import mchorse.bbs_mod.forms.forms.Form;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.framework.elements.UIElement;
+import mchorse.bbs_mod.ui.framework.elements.context.UIContextMenu;
+import mchorse.bbs_mod.ui.framework.elements.input.list.UISearchList;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIBonePickerContextMenu extends UIContextMenu {
+   public static final int WIDTH = 200;
+   public static final int MAX_ROWS = 18;
+   public final UISearchList<String> search;
+   public final UIBoneTreeList bones;
+   private final Consumer<String> callback;
+
+   public UIBonePickerContextMenu(Consumer<String> callback) {
+      this.callback = callback;
+      this.bones = new UIBoneTreeList(list -> this.pick(list.isEmpty() ? null : list.get(0)));
+      this.bones.background();
+      this.bones.scroll.scrollSpeed *= 2;
+      this.search = new UISearchList<>(this.bones);
+      this.search.label(UIKeys.GENERAL_SEARCH);
+      this.search.relative(this).xy(4, 4).w(1.0F, -8).h(1.0F, -8);
+      this.add(this.search);
+   }
+
+   public UIBonePickerContextMenu bones(IBoneHierarchy model, Collection<String> hidden) {
+      this.bones.fillBones(model, hidden);
+      return this;
+   }
+
+   public UIBonePickerContextMenu attachments(Form form, Collection<String> keys) {
+      this.bones.fillAttachments(form, keys);
+      return this;
+   }
+
+   public UIBonePickerContextMenu list(Collection<String> bones) {
+      this.bones.fillFlat(bones);
+      return this;
+   }
+
+   public UIBonePickerContextMenu none() {
+      this.bones.prepend("", UIKeys.GENERAL_NONE.get());
+      return this;
+   }
+
+   public UIBonePickerContextMenu disabled(Predicate<String> predicate) {
+      this.bones.disabled(predicate);
+      return this;
+   }
+
+   public UIBonePickerContextMenu set(String current) {
+      this.bones.setCurrentScroll(current);
+      return this;
+   }
+
+   private void pick(String id) {
+      if (id != null && !this.bones.isDisabled(id)) {
+         if (this.callback != null) {
+            this.callback.accept(id);
+         }
+
+         this.dismiss();
+      }
+   }
+
+   @Override
+   public boolean isEmpty() {
+      return this.bones.getList().isEmpty();
+   }
+
+   @Override
+   public void setMouse(UIContext context) {
+      int rows = Math.min(this.bones.getList().size(), 18);
+      int h = 24 + rows * 14 + 4;
+      this.xy(context.mouseX(), context.mouseY()).wh(200, h).bounds(context.menu.overlay, 5);
+   }
+
+   @Override
+   public boolean subKeyPressed(UIContext context) {
+      if (!context.isPressed(257) && !context.isPressed(335)) {
+         return super.subKeyPressed(context);
+      } else {
+         this.pick(this.bones.getFirstVisible());
+         return true;
+      }
+   }
+
+   @Override
+   protected void onAdd(UIElement parent) {
+      super.onAdd(parent);
+      this.getContext().focus(this.search.search);
+   }
+}

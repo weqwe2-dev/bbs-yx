@@ -1,0 +1,11 @@
+package mchorse.bbs_mod.api.events;
+
+import java.util.function.Consumer;
+import mchorse.bbs_mod.forms.FormArchitect;
+import mchorse.bbs_mod.forms.forms.Form;
+
+public class RegisterFormModifiersEvent {
+   public void register(Consumer<Form> modifier) {
+      FormArchitect.registerModifier(modifier);
+   }
+}

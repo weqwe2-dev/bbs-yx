@@ -1,0 +1,308 @@
+package mchorse.bbs_mod.cubic.physics;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.Map.Entry;
+import mchorse.bbs_mod.cubic.IModel;
+import mchorse.bbs_mod.cubic.ModelInstance;
+import mchorse.bbs_mod.cubic.constraints.BoneConstraint;
+import mchorse.bbs_mod.cubic.constraints.ModelConstraintsRuntime;
+import mchorse.bbs_mod.cubic.render.CubicRenderer;
+import mchorse.bbs_mod.cubic.render.ModelPivotFrames;
+import mchorse.bbs_mod.cubic.render.ModelRotationBlender;
+import mchorse.bbs_mod.forms.FormUtils;
+import mchorse.bbs_mod.forms.entities.IEntity;
+import mchorse.bbs_mod.forms.forms.ModelForm;
+import mchorse.bbs_mod.forms.forms.utils.FormBone;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_1937;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+@Environment(EnvType.CLIENT)
+public final class ModelPhysicsRuntime {
+   private static final WeakHashMap<IEntity, Map<String, ModelPhysicsRuntime.InstanceState>> STATES = new WeakHashMap<>();
+   private static WeakHashMap<IEntity, Map<String, ModelPhysicsRuntime.InstanceState>> CHECKPOINT;
+
+   private ModelPhysicsRuntime() {
+   }
+
+   public static void clearCache() {
+      STATES.clear();
+      CHECKPOINT = null;
+   }
+
+   public static void checkpoint() {
+      WeakHashMap<IEntity, Map<String, ModelPhysicsRuntime.InstanceState>> snapshot = new WeakHashMap<>();
+
+      for (Entry<IEntity, Map<String, ModelPhysicsRuntime.InstanceState>> entry : STATES.entrySet()) {
+         Map<String, ModelPhysicsRuntime.InstanceState> byForm = entry.getValue();
+         if (byForm != null) {
+            Map<String, ModelPhysicsRuntime.InstanceState> copy = new HashMap<>();
+
+            for (Entry<String, ModelPhysicsRuntime.InstanceState> formEntry : byForm.entrySet()) {
+               copy.put(formEntry.getKey(), formEntry.getValue().copy());
+            }
+
+            snapshot.put(entry.getKey(), copy);
+         }
+      }
+
+      CHECKPOINT = snapshot;
+   }
+
+   public static void dropCheckpoint() {
+      CHECKPOINT = null;
+   }
+
+   public static void rewindToCheckpoint() {
+      WeakHashMap<IEntity, Map<String, ModelPhysicsRuntime.InstanceState>> snapshot = CHECKPOINT;
+      CHECKPOINT = null;
+      if (snapshot != null) {
+         STATES.clear();
+         STATES.putAll(snapshot);
+      }
+   }
+
+   public static void invalidate(String modelId) {
+      CHECKPOINT = null;
+
+      for (Map<String, ModelPhysicsRuntime.InstanceState> byForm : STATES.values()) {
+         if (byForm != null) {
+            byForm.values().removeIf(state -> Objects.equals(state.modelId, modelId));
+         }
+      }
+   }
+
+   public static void apply(IEntity entity, ModelInstance instance, float transition, Matrix4f baseTransform) {
+      if (entity != null && instance != null && instance.model != null) {
+         IModel model = instance.model;
+         if (instance.form instanceof ModelForm form) {
+            ModelPhysicsCache.Compiled compiled = ModelPhysicsCache.compile(model, form);
+            if (compiled != null && compiled.chains() != null && !compiled.chains().isEmpty()) {
+               Map<String, BoneConstraint> constraints = ModelConstraintsRuntime.getBones(instance);
+               Map<String, ModelPhysicsRuntime.InstanceState> byForm = STATES.computeIfAbsent(entity, e -> new HashMap<>());
+               ModelPhysicsRuntime.InstanceState state = byForm.computeIfAbsent(FormUtils.getPath(form), k -> new ModelPhysicsRuntime.InstanceState());
+               if (!Objects.equals(state.modelId, instance.id)) {
+                  state.chains.clear();
+                  state.modelId = instance.id;
+               }
+
+               WindControl liveWind = form.wind.get();
+               ModelPhysicsConfig.Wind wind = new ModelPhysicsConfig.Wind(
+                  liveWind.strength,
+                  liveWind.x,
+                  liveWind.y,
+                  liveWind.z,
+                  liveWind.turbulence,
+                  liveWind.turbulenceSpeed,
+                  liveWind.turbulenceScale,
+                  liveWind.local
+               );
+               wind = resolveWindDirection(wind, baseTransform);
+               applyCompiled(entity.getWorld(), entity.getAge(), transition, model, instance, compiled.chains(), wind, constraints, state, baseTransform);
+            }
+         }
+      }
+   }
+
+   private static ModelPhysicsConfig.Wind resolveWindDirection(ModelPhysicsConfig.Wind wind, Matrix4f baseTransform) {
+      if (wind != null && wind.local() && wind.active() && baseTransform != null) {
+         Vector3f dir = new Vector3f(wind.x(), wind.y(), wind.z());
+         baseTransform.transformDirection(dir);
+         return new ModelPhysicsConfig.Wind(wind.strength(), dir.x, dir.y, dir.z, wind.turbulence(), wind.turbulenceSpeed(), wind.turbulenceScale(), false);
+      } else {
+         return wind;
+      }
+   }
+
+   private static void applyCompiled(
+      class_1937 world,
+      int age,
+      float transition,
+      IModel model,
+      ModelInstance instance,
+      List<ModelPhysicsCache.CompiledChain> compiledChains,
+      ModelPhysicsConfig.Wind wind,
+      Map<String, BoneConstraint> constraints,
+      ModelPhysicsRuntime.InstanceState state,
+      Matrix4f baseTransform
+   ) {
+      Set<String> wanted = new HashSet<>();
+      Set<String> chainIds = new HashSet<>();
+
+      for (ModelPhysicsCache.CompiledChain chain : compiledChains) {
+         chainIds.add(chain.id());
+         wanted.addAll(chain.chainRootToEnd());
+         if (chain.targetBone() != null && !chain.targetBone().isEmpty()) {
+            wanted.add(chain.targetBone());
+         }
+      }
+
+      if (!state.chains.isEmpty()) {
+         Iterator<String> it = state.chains.keySet().iterator();
+
+         while (it.hasNext()) {
+            if (!chainIds.contains(it.next())) {
+               it.remove();
+            }
+         }
+      }
+
+      Map<String, CubicRenderer.PivotFrame> frames = new HashMap<>(wanted.size() * 2);
+      ModelPivotFrames.collect(model, wanted, frames, baseTransform);
+
+      for (ModelPhysicsCache.CompiledChain chainx : compiledChains) {
+         applyChain(world, age, transition, model, instance, chainx, wind, constraints, frames, state);
+      }
+   }
+
+   private static void applyChain(
+      class_1937 world,
+      int age,
+      float transition,
+      IModel model,
+      ModelInstance instance,
+      ModelPhysicsCache.CompiledChain chain,
+      ModelPhysicsConfig.Wind wind,
+      Map<String, BoneConstraint> constraints,
+      Map<String, CubicRenderer.PivotFrame> frames,
+      ModelPhysicsRuntime.InstanceState instanceState
+   ) {
+      List<String> ids = chain.chainRootToEnd();
+      int pivotCount = ids.size();
+      int pointCount = pivotCount + 1;
+      if (pivotCount >= 1) {
+         PhysicsControl control = PhysicsControl.DEFAULT;
+         if (instance != null && instance.form instanceof ModelForm modelForm) {
+            FormBone bone = modelForm.bones.getBone(ids.get(0));
+            if (bone != null) {
+               control = bone.physics.get();
+            }
+         }
+
+         if (control.enabled) {
+            float weight = control.weight;
+            if (!(weight <= 0.0F)) {
+               float gravity = control.gravity;
+               float damping = control.damping;
+               float stiffness = control.stiffness;
+               ChainState state = instanceState.chains.computeIfAbsent(chain.id(), k -> new ChainState());
+               if (state.pos == null || state.pos.length != pointCount) {
+                  state.pos = new Vector3f[pointCount];
+                  state.prev = new Vector3f[pointCount];
+                  state.settledLocal = new Vector3f[pointCount];
+                  state.settledPrevLocal = new Vector3f[pointCount];
+                  state.render = new Vector3f[pointCount];
+                  state.poseLocal = new Vector3f[pointCount];
+
+                  for (int i = 0; i < pointCount; i++) {
+                     state.pos[i] = new Vector3f();
+                     state.prev[i] = new Vector3f();
+                     state.settledLocal[i] = new Vector3f();
+                     state.settledPrevLocal[i] = new Vector3f();
+                     state.render[i] = new Vector3f();
+                     state.poseLocal[i] = new Vector3f();
+                  }
+
+                  state.lastAge = Integer.MIN_VALUE;
+               }
+
+               List<CubicRenderer.PivotFrame> chainFrames = new ArrayList<>(pivotCount);
+
+               for (int i = 0; i < pivotCount; i++) {
+                  CubicRenderer.PivotFrame frame = frames.get(ids.get(i));
+                  if (frame == null) {
+                     return;
+                  }
+
+                  chainFrames.add(frame);
+               }
+
+               CubicRenderer.PivotFrame rootFrame = chainFrames.get(0);
+               Vector3f anchor = rootFrame.position();
+               Quaternionf anchorRotation = rootFrame.worldRotation();
+               Vector3f target = null;
+               if (instance != null && instance.form instanceof ModelForm modelFormx) {
+                  String rootBone = ids.get(0);
+                  Vector3f worldPos = modelFormx.physicsTargetOverrides.get(rootBone);
+                  if (worldPos != null) {
+                     float targetWeight = modelFormx.physicsTargetWeights.getOrDefault(rootBone, 1.0F);
+                     if (targetWeight >= 1.0F) {
+                        target = new Vector3f(worldPos);
+                     } else if (targetWeight > 0.0F) {
+                        Vector3f tip = state.pos[state.pos.length - 1];
+                        target = state.lastAge == Integer.MIN_VALUE ? new Vector3f(worldPos) : new Vector3f(tip).lerp(worldPos, targetWeight);
+                     }
+                  }
+               }
+
+               if (target != null) {
+                  if (state.lastAge == Integer.MIN_VALUE) {
+                     state.pos[state.pos.length - 1].set(target);
+                     state.prev[state.pos.length - 1].set(target);
+                  }
+               } else if (chain.targetBone() != null && !chain.targetBone().isEmpty()) {
+                  CubicRenderer.PivotFrame targetFrame = frames.get(chain.targetBone());
+                  if (targetFrame != null) {
+                     target = targetFrame.position();
+                     if (state.lastAge == Integer.MIN_VALUE) {
+                        state.pos[state.pos.length - 1].set(target);
+                        state.prev[state.pos.length - 1].set(target);
+                     }
+                  }
+               }
+
+               ChainSolver.computePoseTargets(model, ids, chainFrames, chain.restLengths(), anchor, anchorRotation, target != null, state);
+               ChainSolver.step(
+                  world,
+                  age,
+                  transition,
+                  model,
+                  ids,
+                  chain,
+                  gravity,
+                  damping,
+                  stiffness,
+                  wind,
+                  constraints,
+                  anchor,
+                  anchorRotation,
+                  chainFrames.get(0).parentRotation(),
+                  target,
+                  chainFrames,
+                  state
+               );
+               Vector3f[] positions = ChainSolver.renderInterpolate(state, state.renderAlpha, anchor, anchorRotation, target);
+               ModelRotationBlender.applyWeightedRotations(model, chainFrames.get(0).parentRotation(), ids, positions, weight);
+            }
+         }
+      }
+   }
+
+   @Environment(EnvType.CLIENT)
+   static final class InstanceState {
+      public final Map<String, ChainState> chains = new HashMap<>();
+      public String modelId;
+
+      public ModelPhysicsRuntime.InstanceState copy() {
+         ModelPhysicsRuntime.InstanceState copy = new ModelPhysicsRuntime.InstanceState();
+         copy.modelId = this.modelId;
+
+         for (Entry<String, ChainState> entry : this.chains.entrySet()) {
+            copy.chains.put(entry.getKey(), entry.getValue().copy());
+         }
+
+         return copy;
+      }
+   }
+}

@@ -1,0 +1,55 @@
+package Glaxium.POV.hand;
+
+import mchorse.bbs_mod.resources.Link;
+import mchorse.bbs_mod.utils.colors.Color;
+import mchorse.bbs_mod.utils.pose.Pose;
+import mchorse.bbs_mod.utils.pose.PoseTransform;
+import mchorse.bbs_mod.utils.pose.Transform;
+import net.minecraft.class_1268;
+import net.minecraft.class_1306;
+import net.minecraft.class_1799;
+
+public final class HandState {
+   public boolean visible = true;
+   public String model = "player/steve";
+   public Link texture;
+   public Color color;
+   public Color colorOverlay;
+   public final Transform cameraOffset = new Transform();
+   public final Pose pose = new Pose();
+   public final Pose itemPose = new Pose();
+   public final PoseTransform rightPose = new PoseTransform();
+   public final PoseTransform leftPose = new PoseTransform();
+   public boolean rightHandVisible = true;
+   public boolean leftHandVisible;
+   public class_1799 mainHand = class_1799.field_8037;
+   public class_1799 offHand = class_1799.field_8037;
+   public float rightSwingProgress;
+   public float previousRightSwingProgress;
+   public float leftSwingProgress;
+   public float previousLeftSwingProgress;
+   public float mainEquipProgress;
+   public float previousMainEquipProgress;
+   public float offEquipProgress;
+   public float previousOffEquipProgress;
+   public class_1268 activeHand = class_1268.field_5808;
+   public boolean usingItem;
+   public class_1799 activeItem = class_1799.field_8037;
+   public boolean showUseParticles = true;
+   public float useTime;
+   public float bobPhase;
+   public float previousBobPhase;
+   public float bobStrength;
+   public float previousBobStrength;
+   public class_1306 mainArm = class_1306.field_6183;
+   public float viewYaw;
+   public float previousViewYaw;
+   public float viewPitch;
+   public float previousViewPitch;
+   public float renderYaw;
+   public float previousRenderYaw;
+   public float renderPitch;
+   public float previousRenderPitch;
+   public boolean worldInteraction;
+   public boolean replayInteraction;
+}

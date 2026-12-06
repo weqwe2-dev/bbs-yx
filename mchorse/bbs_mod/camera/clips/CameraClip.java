@@ -1,0 +1,42 @@
+package mchorse.bbs_mod.camera.clips;
+
+import mchorse.bbs_mod.camera.Camera;
+import mchorse.bbs_mod.camera.data.Position;
+import mchorse.bbs_mod.utils.clips.Clip;
+import mchorse.bbs_mod.utils.clips.ClipContext;
+import mchorse.bbs_mod.utils.interps.Lerps;
+
+public abstract class CameraClip extends Clip {
+   public void shutdown(ClipContext context) {
+   }
+
+   public void fromCamera(Camera camera) {
+   }
+
+   public void applyLast(ClipContext context, Position position) {
+      int duration = this.duration.get();
+      this.applyClip(context.setup(this.tick.get() + duration, duration, 0.0F, 0), position);
+   }
+
+   public void apply(ClipContext context, Position position) {
+      if (this.enabled.get()) {
+         float factor = this.envelope.factorEnabled(this.duration.get(), (float)context.relativeTick + context.transition);
+         if (factor == 1.0F) {
+            this.applyClip(context, position);
+         } else {
+            Position temporary = new Position();
+            temporary.set(position);
+            this.applyClip(context, temporary);
+            position.point.x = Lerps.lerp(position.point.x, temporary.point.x, (double)factor);
+            position.point.y = Lerps.lerp(position.point.y, temporary.point.y, (double)factor);
+            position.point.z = Lerps.lerp(position.point.z, temporary.point.z, (double)factor);
+            position.angle.yaw = (float)Lerps.lerpYaw((double)position.angle.yaw, (double)temporary.angle.yaw, (double)factor);
+            position.angle.pitch = Lerps.lerp(position.angle.pitch, temporary.angle.pitch, factor);
+            position.angle.roll = Lerps.lerp(position.angle.roll, temporary.angle.roll, factor);
+            position.angle.fov = Lerps.lerp(position.angle.fov, temporary.angle.fov, factor);
+         }
+      }
+   }
+
+   protected abstract void applyClip(ClipContext var1, Position var2);
+}

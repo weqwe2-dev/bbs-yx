@@ -1,0 +1,89 @@
+package mchorse.bbs_mod.ui.framework.elements.input.drag;
+
+import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.utils.GizmoDrag;
+import mchorse.bbs_mod.utils.Axis;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import org.joml.Matrix3f;
+import org.joml.Vector3f;
+
+@Environment(EnvType.CLIENT)
+public abstract class SphereDrag extends DragStrategy {
+   protected final Vector3f rightLocal = new Vector3f();
+   protected final Vector3f upLocal = new Vector3f();
+   protected final Vector3f viewLocal = new Vector3f();
+   protected float rollDeg;
+   protected Axis numericAxis = Axis.X;
+
+   protected SphereDrag(DragContext ctx) {
+      super(ctx, TransformOp.ROTATE, null, null);
+   }
+
+   @Override
+   public boolean isSphere() {
+      return true;
+   }
+
+   protected abstract void updateRotation();
+
+   protected boolean captureScreenAxes(GizmoDrag drag, Matrix3f parentInverse) {
+      Matrix3f cameraBasis = drag.cameraBasis();
+      if (cameraBasis == null) {
+         return false;
+      } else {
+         Vector3f right = cameraBasis.getColumn(0, new Vector3f()).normalize();
+         Vector3f up = cameraBasis.getColumn(1, new Vector3f()).normalize();
+         Vector3f view = cameraBasis.getColumn(2, new Vector3f()).normalize();
+         parentInverse.transform(right, this.rightLocal);
+         parentInverse.transform(up, this.upLocal);
+         parentInverse.transform(view, this.viewLocal);
+         if (!(this.rightLocal.lengthSquared() < 1.0E-8F) && !(this.upLocal.lengthSquared() < 1.0E-8F)) {
+            this.rightLocal.normalize();
+            this.upLocal.normalize();
+            this.viewLocal.normalize();
+            return true;
+         } else {
+            return false;
+         }
+      }
+   }
+
+   @Override
+   public boolean scroll(UIContext context) {
+      if (this.hasStart && this.ctx.transform() != null) {
+         this.rollDeg = this.rollDeg + applyStepModifiers((float)(context.mouseWheel * 5.0));
+         this.updateRotation();
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   @Override
+   public boolean handleNumericAxisKey(int key) {
+      if (key != 88 && key != 89) {
+         return false;
+      } else {
+         this.numericAxis = key == 89 ? Axis.Y : Axis.X;
+         return true;
+      }
+   }
+
+   @Override
+   public String numericPrefix() {
+      return this.numericAxis == Axis.Y ? "X" : "Y";
+   }
+
+   @Override
+   public void applyNumeric(double value) {
+      if (!this.refuseConstrainedRotation()) {
+         this.numericAxisRotation(value, this.numericAxis == Axis.Y ? this.rightLocal : this.upLocal);
+      }
+   }
+
+   @Override
+   public String readout() {
+      return this.freeRotateReadout();
+   }
+}

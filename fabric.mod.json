@@ -1,0 +1,71 @@
+{
+    "schemaVersion": 1,
+    "id": "bbs",
+    "version": "2.7.1-bbs-ms",
+    "name": "BBS MS",
+    "description": "BBS MS (Blockbuster Studio MS Edition) by AtroChaos with native Emotecraft animation support, procedural player emote playback, and compatible BBS FS UI controls",
+    "authors": [
+        "AtroChaos",
+        "McHorse",
+        "Wemppy"
+    ],
+    "contributors": [
+        "GarlianMC (Featured Supporter)",
+        "StandBy (Featured Supporter)",
+        "RytixMC (Featured Supporter)",
+        "yloeMC (Featured Supporter)",
+        "GlaxiumDev (BBS POV integration)",
+        "Chryfi (tracker clip)",
+        "FunkyFight (minor features and bug fixes)",
+        "ElGatoPro300 (bug fixes)",
+        "McMiro (Arabic translations)",
+        "Chunk7 (Chinese translations)",
+        "CheesyKirah (German translations)",
+        "aoa (Korean translations)",
+        "Nioum (French translations)",
+        "csabee (Hungarian translations)",
+        "Nikashi33 (Indonesian translations)",
+        "Legoego19 (Polish translations)",
+        "Fanyel (Portuguese translations)",
+        "El_Redstoniano (Spanish translations)",
+        "Sam Su~ (Thai translations)",
+        "R\u00fcyaperest (Turkish translations)",
+        "Kirkus (Ukrainian translations)",
+        "Eleeter (Urdu translations)",
+        "Diobede (Vietnamese translations)"
+    ],
+    "contact": {
+        "homepage": "https://www.youtube.com/@AtroChaosMC"
+    },
+    "license": "MIT",
+    "icon": "assets/bbs/icon.png",
+    "environment": "*",
+    "entrypoints": {
+        "main": [
+            "mchorse.bbs_mod.BBSMod"
+        ],
+        "client": [
+            "mchorse.bbs_mod.BBSModClient",
+            "mchorse.bbs_mod.emotecraft.BBSEmotecraftClient",
+            "Glaxium.POV.PovAddon"
+        ]
+    },
+    "mixins": [
+        "bbs.mixins.json",
+        {
+            "config": "bbs.client.mixins.json",
+            "environment": "client"
+        },
+        {
+            "config": "bbs-pov.mixins.json",
+            "environment": "client"
+        }
+    ],
+    "accessWidener": "bbs.accesswidener",
+    "depends": {
+        "fabricloader": ">=0.16.14",
+        "minecraft": "~1.21.1",
+        "java": ">=21",
+        "fabric-api": "*"
+    }
+}

@@ -1,0 +1,58 @@
+package mchorse.bbs_mod.ui.forms.editors.panels;
+
+import mchorse.bbs_mod.forms.forms.MobForm;
+import mchorse.bbs_mod.forms.renderers.MobFormRenderer;
+import mchorse.bbs_mod.forms.renderers.mob.MobRig;
+import mchorse.bbs_mod.resources.Link;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.forms.editors.forms.UIForm;
+import mchorse.bbs_mod.ui.forms.editors.panels.widgets.UIMobEditor;
+import mchorse.bbs_mod.ui.forms.editors.panels.widgets.UIModelPoseEditor;
+import mchorse.bbs_mod.ui.framework.elements.IUIElement;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIButton;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIToggle;
+import mchorse.bbs_mod.ui.framework.elements.input.UITexturePicker;
+import mchorse.bbs_mod.ui.utils.UI;
+import mchorse.bbs_mod.ui.utils.values.UIValues;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIMobFormPanel extends UIFormPanel<MobForm> {
+   public UIButton pick = new UIButton(UIKeys.FORMS_EDITOR_MODEL_PICK_TEXTURE, b -> {
+      Link link = this.form.texture.get();
+      UITexturePicker.open(this.getContext(), link, l -> this.form.texture.set(l));
+   });
+   public UIModelPoseEditor poseEditor;
+   public UIMobEditor mob;
+
+   public UIMobFormPanel(UIForm editor) {
+      super(editor);
+      UIToggle slim = UIValues.toggle(UIKeys.FORMS_EDITOR_SLIM, () -> this.form.slim);
+      slim.tooltip(UIKeys.FORMS_EDITOR_SLIM_TOOLTIP);
+      this.poseEditor = new UIModelPoseEditor();
+      this.poseEditor.transform.barBackground();
+      this.mob = new UIMobEditor((id, nbt) -> {
+         this.form.mobID.set(id);
+         this.form.mobNBT.set(nbt);
+      });
+      this.mob.onClose(() -> this.editor.startEdit(this.form));
+      this.options.add(new IUIElement[]{UI.label(UIKeys.FORMS_EDITORS_MOB_ID), this.mob, this.pick, slim, this.poseEditor});
+   }
+
+   public void startEdit(MobForm form) {
+      super.startEdit(form);
+      this.mob.set(this.form.mobID.get(), this.form.mobNBT.get());
+      MobRig rig = MobFormRenderer.getRig(this.form);
+      this.poseEditor.setValuePose(form.pose);
+      this.poseEditor.setPose(form.pose.get(), this.form.mobID.get());
+      this.poseEditor.fillGroups(rig, null, true, null);
+      this.options.resize();
+   }
+
+   @Override
+   public void pickBone(String bone) {
+      super.pickBone(bone);
+      this.poseEditor.selectBone(bone);
+   }
+}

@@ -1,0 +1,486 @@
+package mchorse.bbs_mod.particles.emitter;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.function.Supplier;
+import mchorse.bbs_mod.BBSModClient;
+import mchorse.bbs_mod.camera.Camera;
+import mchorse.bbs_mod.graphics.texture.Texture;
+import mchorse.bbs_mod.math.IExpression;
+import mchorse.bbs_mod.math.Variable;
+import mchorse.bbs_mod.particles.ParticleMaterial;
+import mchorse.bbs_mod.particles.ParticleScheme;
+import mchorse.bbs_mod.particles.components.IComponentEmitterInitialize;
+import mchorse.bbs_mod.particles.components.IComponentEmitterUpdate;
+import mchorse.bbs_mod.particles.components.IComponentParticleInitialize;
+import mchorse.bbs_mod.particles.components.IComponentParticleRender;
+import mchorse.bbs_mod.particles.components.IComponentParticleUpdate;
+import mchorse.bbs_mod.resources.Link;
+import mchorse.bbs_mod.utils.MathUtils;
+import mchorse.bbs_mod.utils.interps.Lerps;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.class_1309;
+import net.minecraft.class_1937;
+import net.minecraft.class_286;
+import net.minecraft.class_287;
+import net.minecraft.class_289;
+import net.minecraft.class_290;
+import net.minecraft.class_293;
+import net.minecraft.class_4587;
+import net.minecraft.class_5944;
+import net.minecraft.class_757;
+import net.minecraft.class_9801;
+import net.minecraft.class_293.class_5596;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Vector3d;
+import org.joml.Vector3f;
+
+@Environment(EnvType.CLIENT)
+public class ParticleEmitter {
+   public ParticleScheme scheme;
+   public List<Particle> particles = new ArrayList<>();
+   public Map<String, IExpression> variables;
+   public Link texture;
+   public class_1309 target;
+   public class_1937 world;
+   public boolean lit;
+   public boolean running = true;
+   private Particle uiParticle;
+   public Vector3d lastGlobal = new Vector3d();
+   public Matrix3f rotation = new Matrix3f();
+   public float spawnRemainder;
+   public int index;
+   public int age;
+   public int lifetime;
+   public boolean playing = true;
+   public boolean paused;
+   public float random1 = (float)Math.random();
+   public float random2 = (float)Math.random();
+   public float random3 = (float)Math.random();
+   public float random4 = (float)Math.random();
+   public float cYaw;
+   public float cPitch;
+   public double cX;
+   public double cY;
+   public double cZ;
+   public float user1;
+   public float user2;
+   public float user3;
+   public float user4;
+   public float user5;
+   public float user6;
+   private Variable varIndex;
+   private Variable varAge;
+   private Variable varLifetime;
+   private Variable varRandom1;
+   private Variable varRandom2;
+   private Variable varRandom3;
+   private Variable varRandom4;
+   private Variable varPositionX;
+   private Variable varPositionY;
+   private Variable varPositionZ;
+   private Variable varEmitterAge;
+   private Variable varEmitterLifetime;
+   private Variable varEmitterRandom1;
+   private Variable varEmitterRandom2;
+   private Variable varEmitterRandom3;
+   private Variable varEmitterRandom4;
+   private Variable varEmitterUser1;
+   private Variable varEmitterUser2;
+   private Variable varEmitterUser3;
+   private Variable varEmitterUser4;
+   private Variable varEmitterUser5;
+   private Variable varEmitterUser6;
+
+   public double getAge() {
+      return this.getAge(0.0F);
+   }
+
+   public double getAge(float transition) {
+      return !this.paused ? (double)((float)this.age + transition) / 20.0 : (double)this.age / 20.0;
+   }
+
+   public void setTarget(class_1309 target) {
+      this.target = target;
+      this.world = target == null ? null : target.method_37908();
+   }
+
+   public void setWorld(class_1937 world) {
+      this.world = world;
+   }
+
+   public void setScheme(ParticleScheme scheme) {
+      this.scheme = scheme;
+      if (this.scheme != null) {
+         if (this.scheme.emitterInitializes == null) {
+            this.scheme.setup();
+         }
+
+         this.lit = true;
+         this.stop();
+         this.start();
+         this.setupVariables();
+         this.setEmitterVariables(0.0F);
+
+         for (IComponentEmitterInitialize component : this.scheme.emitterInitializes) {
+            component.apply(this);
+         }
+      }
+   }
+
+   public void setUserVariables(float a, float b, float c, float d, float e, float f) {
+      this.user1 = a;
+      this.user2 = b;
+      this.user3 = c;
+      this.user4 = d;
+      this.user5 = e;
+      this.user6 = f;
+   }
+
+   public void setupVariables() {
+      this.varIndex = this.scheme.parser.variables.get("variable.particle_index");
+      this.varAge = this.scheme.parser.variables.get("variable.particle_age");
+      this.varLifetime = this.scheme.parser.variables.get("variable.particle_lifetime");
+      this.varRandom1 = this.scheme.parser.variables.get("variable.particle_random_1");
+      this.varRandom2 = this.scheme.parser.variables.get("variable.particle_random_2");
+      this.varRandom3 = this.scheme.parser.variables.get("variable.particle_random_3");
+      this.varRandom4 = this.scheme.parser.variables.get("variable.particle_random_4");
+      this.varPositionX = this.scheme.parser.variables.get("variable.particle_x");
+      this.varPositionY = this.scheme.parser.variables.get("variable.particle_y");
+      this.varPositionZ = this.scheme.parser.variables.get("variable.particle_z");
+      this.varEmitterAge = this.scheme.parser.variables.get("variable.emitter_age");
+      this.varEmitterLifetime = this.scheme.parser.variables.get("variable.emitter_lifetime");
+      this.varEmitterRandom1 = this.scheme.parser.variables.get("variable.emitter_random_1");
+      this.varEmitterRandom2 = this.scheme.parser.variables.get("variable.emitter_random_2");
+      this.varEmitterRandom3 = this.scheme.parser.variables.get("variable.emitter_random_3");
+      this.varEmitterRandom4 = this.scheme.parser.variables.get("variable.emitter_random_4");
+      this.varEmitterUser1 = this.scheme.parser.variables.get("variable.emitter_user_1");
+      this.varEmitterUser2 = this.scheme.parser.variables.get("variable.emitter_user_2");
+      this.varEmitterUser3 = this.scheme.parser.variables.get("variable.emitter_user_3");
+      this.varEmitterUser4 = this.scheme.parser.variables.get("variable.emitter_user_4");
+      this.varEmitterUser5 = this.scheme.parser.variables.get("variable.emitter_user_5");
+      this.varEmitterUser6 = this.scheme.parser.variables.get("variable.emitter_user_6");
+   }
+
+   public void setParticleVariables(Particle particle, float transition) {
+      this.scheme.particle = particle;
+      if (this.varIndex != null) {
+         this.varIndex.set((double)particle.index);
+      }
+
+      if (this.varAge != null) {
+         this.varAge.set(particle.getAge(transition));
+      }
+
+      if (this.varLifetime != null) {
+         this.varLifetime.set((double)particle.lifetime / 20.0);
+      }
+
+      if (this.varRandom1 != null) {
+         this.varRandom1.set((double)particle.random1);
+      }
+
+      if (this.varRandom2 != null) {
+         this.varRandom2.set((double)particle.random2);
+      }
+
+      if (this.varRandom3 != null) {
+         this.varRandom3.set((double)particle.random3);
+      }
+
+      if (this.varRandom4 != null) {
+         this.varRandom4.set((double)particle.random4);
+      }
+
+      if (this.varPositionX != null) {
+         this.varPositionX.set(Lerps.lerp(particle.prevPosition.x, particle.position.x, (double)transition));
+      }
+
+      if (this.varPositionY != null) {
+         this.varPositionY.set(Lerps.lerp(particle.prevPosition.y, particle.position.y, (double)transition));
+      }
+
+      if (this.varPositionZ != null) {
+         this.varPositionZ.set(Lerps.lerp(particle.prevPosition.z, particle.position.z, (double)transition));
+      }
+
+      this.scheme.updateCurves();
+   }
+
+   public void setEmitterVariables(float transition) {
+      this.scheme.emitter = this;
+      if (this.varEmitterAge != null) {
+         this.varEmitterAge.set(this.getAge(transition));
+      }
+
+      if (this.varEmitterLifetime != null) {
+         this.varEmitterLifetime.set((double)this.lifetime / 20.0);
+      }
+
+      if (this.varEmitterRandom1 != null) {
+         this.varEmitterRandom1.set((double)this.random1);
+      }
+
+      if (this.varEmitterRandom2 != null) {
+         this.varEmitterRandom2.set((double)this.random2);
+      }
+
+      if (this.varEmitterRandom3 != null) {
+         this.varEmitterRandom3.set((double)this.random3);
+      }
+
+      if (this.varEmitterRandom4 != null) {
+         this.varEmitterRandom4.set((double)this.random4);
+      }
+
+      if (this.varEmitterUser1 != null) {
+         this.varEmitterUser1.set((double)this.user1);
+      }
+
+      if (this.varEmitterUser2 != null) {
+         this.varEmitterUser2.set((double)this.user2);
+      }
+
+      if (this.varEmitterUser3 != null) {
+         this.varEmitterUser3.set((double)this.user3);
+      }
+
+      if (this.varEmitterUser4 != null) {
+         this.varEmitterUser4.set((double)this.user4);
+      }
+
+      if (this.varEmitterUser5 != null) {
+         this.varEmitterUser5.set((double)this.user5);
+      }
+
+      if (this.varEmitterUser6 != null) {
+         this.varEmitterUser6.set((double)this.user6);
+      }
+
+      this.scheme.updateCurves();
+   }
+
+   public void parseVariables(Map<String, String> variables) {
+      this.variables = new HashMap<>();
+
+      for (Entry<String, String> entry : variables.entrySet()) {
+         this.parseVariable(entry.getKey(), entry.getValue());
+      }
+   }
+
+   public void parseVariable(String name, String expression) {
+      try {
+         this.variables.put(name, this.scheme.parser.parse(expression));
+      } catch (Exception var4) {
+      }
+   }
+
+   public void replaceVariables() {
+      if (this.variables != null) {
+         for (Entry<String, IExpression> entry : this.variables.entrySet()) {
+            Variable var = this.scheme.parser.variables.get(entry.getKey());
+            if (var != null) {
+               var.set(entry.getValue().get().doubleValue());
+            }
+         }
+      }
+   }
+
+   public void start() {
+      if (!this.playing) {
+         this.spawnRemainder = 0.0F;
+         this.index = 0;
+         this.age = 0;
+         this.playing = true;
+      }
+   }
+
+   public void stop() {
+      if (this.playing) {
+         this.playing = false;
+         this.random1 = (float)Math.random();
+         this.random2 = (float)Math.random();
+         this.random3 = (float)Math.random();
+         this.random4 = (float)Math.random();
+      }
+   }
+
+   public void update() {
+      if (this.scheme != null) {
+         this.setEmitterVariables(0.0F);
+
+         for (IComponentEmitterUpdate component : this.scheme.emitterUpdates) {
+            component.update(this);
+         }
+
+         this.setEmitterVariables(0.0F);
+         this.updateParticles();
+         if (!this.paused) {
+            this.age++;
+         }
+      }
+   }
+
+   private void updateParticles() {
+      Iterator<Particle> it = this.particles.iterator();
+
+      while (it.hasNext()) {
+         Particle particle = it.next();
+         this.updateParticle(particle);
+         if (particle.isDead()) {
+            it.remove();
+         }
+      }
+   }
+
+   private void updateParticle(Particle particle) {
+      particle.update(this);
+      this.setParticleVariables(particle, 0.0F);
+
+      for (IComponentParticleUpdate component : this.scheme.particleUpdates) {
+         component.update(this, particle);
+      }
+   }
+
+   public Particle getParticleByIndex(int index) {
+      for (Particle particle : this.particles) {
+         if (particle.index == index) {
+            return particle;
+         }
+      }
+
+      return null;
+   }
+
+   public void spawnParticle(float offset) {
+      if (this.running) {
+         this.particles.add(this.createParticle(offset));
+      }
+   }
+
+   private Particle createParticle(float offset) {
+      Particle particle = new Particle(this.index, offset);
+      this.index++;
+      this.setParticleVariables(particle, offset);
+      particle.setupMatrix(this);
+
+      for (IComponentParticleInitialize component : this.scheme.particleInitializes) {
+         component.apply(this, particle);
+      }
+
+      if (!particle.relativeRotation) {
+         Vector3f vec = new Vector3f().set(particle.position);
+         particle.matrix.transform(vec);
+         particle.position.x = (double)vec.x;
+         particle.position.y = (double)vec.y;
+         particle.position.z = (double)vec.z;
+      }
+
+      if (!particle.relativePosition || !particle.relativeRotation) {
+         particle.position.add(this.lastGlobal);
+         particle.initialPosition.add(this.lastGlobal);
+      }
+
+      particle.prevPosition.set(particle.position);
+      particle.rotation = particle.initialRotation;
+      particle.prevRotation = particle.rotation;
+      return particle;
+   }
+
+   public void renderUI(class_4587 stack, float transition) {
+      if (this.scheme != null) {
+         List<IComponentParticleRender> list = this.scheme.getComponents(IComponentParticleRender.class);
+         if (!list.isEmpty()) {
+            this.bindTexture();
+            if (this.uiParticle == null || this.uiParticle.isDead()) {
+               this.uiParticle = this.createParticle(0.0F);
+            }
+
+            this.rotation.identity();
+            this.uiParticle.update(this);
+            this.setEmitterVariables(transition);
+            this.setParticleVariables(this.uiParticle, transition);
+            Matrix4f matrix = stack.method_23760().method_23761();
+            class_287 builder = class_289.method_1348().method_60827(class_5596.field_27379, class_290.field_1575);
+
+            for (IComponentParticleRender render : list) {
+               render.renderUI(this.uiParticle, builder, matrix, transition);
+            }
+
+            RenderSystem.setShader(class_757::method_34543);
+            RenderSystem.disableCull();
+            class_9801 __bbsBuilt = builder.method_60794();
+            if (__bbsBuilt != null) {
+               class_286.method_43433(__bbsBuilt);
+            }
+
+            RenderSystem.enableCull();
+         }
+      }
+   }
+
+   public void render(class_293 format, Supplier<class_5944> program, class_4587 stack, int overlay, float transition, boolean blend) {
+      if (this.scheme != null) {
+         List<IComponentParticleRender> renders = this.scheme.particleRender;
+
+         for (IComponentParticleRender component : renders) {
+            component.preRender(this, transition);
+         }
+
+         if (!this.particles.isEmpty()) {
+            Matrix4f matrix = stack.method_23760().method_23761();
+            this.bindTexture();
+            class_287 builder = class_289.method_1348().method_60827(class_5596.field_27379, format);
+
+            for (Particle particle : this.particles) {
+               this.setEmitterVariables(transition);
+               this.setParticleVariables(particle, transition);
+
+               for (IComponentParticleRender component : renders) {
+                  component.render(this, format, particle, builder, matrix, overlay, transition);
+               }
+            }
+
+            RenderSystem.setShader(program);
+            if (blend && this.scheme.material == ParticleMaterial.BLEND) {
+               RenderSystem.enableBlend();
+               RenderSystem.defaultBlendFunc();
+            } else {
+               RenderSystem.disableBlend();
+            }
+
+            RenderSystem.disableCull();
+            class_9801 __bbsBuilt = builder.method_60794();
+            if (__bbsBuilt != null) {
+               class_286.method_43433(__bbsBuilt);
+            }
+
+            RenderSystem.enableCull();
+         }
+
+         for (IComponentParticleRender component : renders) {
+            component.postRender(this, transition);
+         }
+      }
+   }
+
+   private void bindTexture() {
+      Texture texture = BBSModClient.getTextures().getTexture(this.texture == null ? this.scheme.texture : this.texture);
+      BBSModClient.getTextures().bindTexture(texture);
+   }
+
+   public void setupCameraProperties(Camera camera) {
+      this.cYaw = 180.0F - MathUtils.toDeg(camera.rotation.y);
+      this.cPitch = MathUtils.toDeg(camera.rotation.x);
+      this.cX = camera.position.x;
+      this.cY = camera.position.y;
+      this.cZ = camera.position.z;
+   }
+}

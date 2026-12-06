@@ -1,0 +1,124 @@
+package mchorse.bbs_mod.ui.framework.elements.input.keyframes.factories;
+
+import java.util.function.Consumer;
+import mchorse.bbs_mod.ui.Keys;
+import mchorse.bbs_mod.ui.UIKeys;
+import mchorse.bbs_mod.ui.film.replays.UIReplaysEditorUtils;
+import mchorse.bbs_mod.ui.framework.elements.IUIElement;
+import mchorse.bbs_mod.ui.framework.elements.buttons.UIToggle;
+import mchorse.bbs_mod.ui.framework.elements.input.UIColor;
+import mchorse.bbs_mod.ui.framework.elements.input.UIPropTransform;
+import mchorse.bbs_mod.ui.framework.elements.input.UISliderTrackpad;
+import mchorse.bbs_mod.ui.framework.elements.input.keyframes.UIKeyframeSheet;
+import mchorse.bbs_mod.ui.framework.elements.input.keyframes.UIKeyframes;
+import mchorse.bbs_mod.ui.utils.UI;
+import mchorse.bbs_mod.ui.utils.pose.UIPoseEditor;
+import mchorse.bbs_mod.utils.keyframes.Keyframe;
+import mchorse.bbs_mod.utils.pose.PoseTransform;
+import mchorse.bbs_mod.utils.pose.Transform;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+
+@Environment(EnvType.CLIENT)
+public class UIPoseTransformKeyframeFactory extends UIKeyframeFactory<PoseTransform> {
+   public UISliderTrackpad fix;
+   public UIToggle boneVisible;
+   public UIColor color;
+   public UIColor overlay;
+   public UISliderTrackpad lighting;
+   public UIPropTransform transform = new UIPoseTransformKeyframeFactory.UIPoseTransforms(this);
+
+   public UIPoseTransformKeyframeFactory(Keyframe<PoseTransform> keyframe, UIKeyframes editor) {
+      super(keyframe, editor);
+      this.transform.enableHotkeys();
+      this.transform.setTransform(keyframe.getValue());
+      this.keys().register(Keys.TRANSFORMATIONS_TOGGLE_FIX, this::toggleFix).category(UIKeys.TRANSFORMS_KEYS_CATEGORY);
+      this.fix = new UISliderTrackpad(v -> {
+         if (this.transform.getTransform() instanceof PoseTransform) {
+            UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(editor, keyframe, poseT -> poseT.fix = v.floatValue());
+         }
+      });
+      this.fix.limit(0.0, 1.0).increment(0.1).values(0.1, 0.05, 0.2);
+      this.fix.tooltip(UIKeys.POSE_CONTEXT_FIX_TOOLTIP);
+      this.fix.setValue((double)keyframe.getValue().fix);
+      this.boneVisible = new UIToggle(UIKeys.MODEL_EDITOR_BONE_VISIBLE, keyframe.getValue().visible, toggle -> {
+         boolean visible = toggle.getValue();
+         UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(editor, keyframe, poseT -> poseT.visible = visible);
+      });
+      this.color = new UIColor(c -> {
+         if (this.transform.getTransform() instanceof PoseTransform) {
+            UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(editor, keyframe, poseT -> poseT.color.set(c));
+         }
+      });
+      this.color.withAlpha();
+      this.color.setColor(keyframe.getValue().color.getARGBColor());
+      this.overlay = new UIColor(c -> {
+         if (this.transform.getTransform() instanceof PoseTransform) {
+            UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(editor, keyframe, poseT -> poseT.overlay.set(c));
+         }
+      });
+      this.overlay.withAlpha();
+      this.overlay.tooltip(UIKeys.FORMS_EDITORS_MATERIAL_OVERLAY_TOOLTIP);
+      this.overlay.setColor(keyframe.getValue().overlay.getARGBColor());
+      this.lighting = new UISliderTrackpad(v -> {
+         if (this.transform.getTransform() instanceof PoseTransform) {
+            UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(editor, keyframe, poseT -> poseT.lighting = v.floatValue());
+         }
+      });
+      this.lighting.limit(0.0, 1.0);
+      this.lighting.tooltip(UIKeys.FORMS_EDITORS_MATERIAL_GLOW_TOOLTIP);
+      this.lighting.setValue((double)keyframe.getValue().lighting);
+      this.scroll
+         .add(
+            new IUIElement[]{
+               this.boneVisible,
+               UI.labelRow(UIKeys.POSE_CONTEXT_FIX, this.fix),
+               this.transform,
+               UIPoseEditor.materialSection(this.color, this.overlay, this.lighting)
+            }
+         );
+   }
+
+   private void toggleFix() {
+      if (this.transform.getTransform() instanceof PoseTransform) {
+         float next = this.fix.getValue() >= 0.5 ? 0.0F : 1.0F;
+         this.fix.setValue((double)next);
+         UIPoseTransformKeyframeFactory.UIPoseTransforms.apply(this.editor, this.keyframe, poseT -> poseT.fix = next);
+      }
+   }
+
+   @Environment(EnvType.CLIENT)
+   public static class UIPoseTransforms extends UIKeyframePropTransform {
+      private UIPoseTransformKeyframeFactory editor;
+
+      public UIPoseTransforms(UIPoseTransformKeyframeFactory editor) {
+         this.editor = editor;
+      }
+
+      @Override
+      protected UIKeyframes getKeyframes() {
+         return this.editor.editor;
+      }
+
+      @Override
+      protected void applyToSelection(Consumer<Transform> consumer) {
+         apply(this.editor.editor, this.editor.keyframe, poseT -> consumer.accept(poseT));
+      }
+
+      @Override
+      protected Transform getAutoKeyTransform(float tick) {
+         UIKeyframeSheet sheet = this.editor.editor.getGraph().getSheet(this.editor.keyframe);
+         Keyframe<PoseTransform> target = sheet == null ? null : sheet.ensureKeyframe(tick);
+         return target == null ? null : target.getValue();
+      }
+
+      public static void apply(UIKeyframes editor, Keyframe keyframe, Consumer<PoseTransform> consumer) {
+         UIReplaysEditorUtils.forEachSelectedKeyframe(editor, keyframe, selected -> {
+            PoseTransform transform = (PoseTransform)selected.getValue();
+            selected.preNotify();
+            consumer.accept(transform);
+            selected.postNotify();
+         });
+      }
+   }
+}
