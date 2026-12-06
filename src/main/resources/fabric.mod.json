@@ -3,26 +3,11 @@
   "id": "bbsyx",
   "version": "${version}",
   "name": "BBS YX",
-  "description": "BBS YX: addon voor BBS Reforge met meerdere scenes in één film en POV door de ogen van elke acteur. Niet officieel, niet gemaakt door McHorse.",
-  "authors": [
-    "You"
-  ],
+  "description": "Scenes in de BBS film-editor. Addon voor BBS MS / BBS Reforge. Niet officieel.",
+  "authors": ["weqwe2-dev"],
   "license": "MIT",
-  "environment": "client",
-  "entrypoints": {
-    "client": [
-      "com.bbsyx.BbsYxClient"
-    ]
-  },
-  "depends": {
-    "fabricloader": ">=0.15.0",
-    "minecraft": "~1.21.1",
-    "java": ">=21",
-    "fabric-api": "*"
-  },
-  "suggests": {
-    "bbs": "*"
-  },
   "icon": "assets/bbsyx/icon.png",
-  "contact": {}
+  "environment": "client",
+  "mixins": ["bbsyx.mixins.json"],
+  "depends": { "fabricloader": ">=0.15.0", "minecraft": "~1.21.1", "bbs": "*" }
 }
