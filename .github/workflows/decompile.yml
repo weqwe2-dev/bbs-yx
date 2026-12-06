@@ -1,0 +1,26 @@
+name: Decompile BBS MS
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Decompile
+        run: |
+          curl -sSL -o vf.jar https://repo1.maven.org/maven2/org/vineflower/vineflower/1.10.1/vineflower-1.10.1.jar
+          mkdir -p out
+          java -jar vf.jar --only=mchorse/ --only=Glaxium/ -dgs=1 libs/bbs-ms-2.7.1-1.21.1.jar out/ || java -jar vf.jar libs/bbs-ms-2.7.1-1.21.1.jar out/
+          ls out | head
+      - name: Push sources
+        run: |
+          mkdir pub && cd pub && git init -q -b bbs-ms-src
+          if [ -d ../out/mchorse ]; then cp -r ../out/* .; else cd ../out && for f in *.jar; do unzip -qo "$f" -d ../pub; done; cd ../pub; fi
+          find . -name "*.class" -delete
+          git add -A && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "Decompiled BBS MS sources"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" bbs-ms-src
